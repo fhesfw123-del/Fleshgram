@@ -1,0 +1,1698 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java b/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
+new file mode 100644
+index 0000000..9a97c0d
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
+@@ -0,0 +1,520 @@
++package org.telegram.messenger;
++
++import android.app.Activity;
++import android.app.Dialog;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.graphics.Color;
++import android.graphics.PorterDuff;
++import android.graphics.PorterDuffColorFilter;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.view.Gravity;
++import android.view.KeyEvent;
++import android.widget.TextView;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++import org.telegram.tgnet.TLRPC;
++import org.telegram.ui.Components.CombinedDrawable;
++
++import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.util.HashMap;
++import java.util.Map;
++import java.util.Set;
++import java.util.concurrent.ConcurrentHashMap;
++
++/**
++ * Значки Fleshgram: загрузка списка с сервера, кэш на диске, поиск по id и вход держателя значка.
++ * Это не проверка Telegram: значок выдан только в Fleshgram.
++ */
++public class FleshgramBadges {
++
++    /** ЗАМЕНИ на адрес своего сервиса на Render (с /api/ на конце). */
++    public static final String API_URL = "https://YOUR-SERVICE.onrender.com/api/";
++    /** ЗАМЕНИ на username своего бота (без @), он показывается в подсказке входа. */
++    public static final String BOT_USERNAME = "YOUR_BOT";
++
++    public static final String DISCLAIMER = "Это не проверка Telegram. Значок выдан в Fleshgram.";
++
++    private static final long REFRESH_MS = 5 * 60 * 1000L;
++
++    public static class Badge {
++        public final long targetId;
++        public final String type;
++        public final String label;
++        public final int color;
++
++        Badge(long targetId, String type, String label, int color) {
++            this.targetId = targetId;
++            this.type = type;
++            this.label = label;
++            this.color = color;
++        }
++    }
++
++    public interface Callback {
++        void done(int status, String body);
++    }
++
++    private static class Response {
++        int status;
++        String body;
++    }
++
++    private static final Map<Long, Badge> badges = new ConcurrentHashMap<>();
++    private static final Map<String, Drawable> drawables = new HashMap<>();
++    /** Кого мы сами пометили verified (чтобы снять метку, когда значок отобрали). Чаты хранятся как -id. */
++    private static final Set<Long> flagged = ConcurrentHashMap.newKeySet();
++    private static boolean loadedFromDisk;
++    private static volatile long lastRefresh;
++    private static volatile boolean refreshing;
++
++    private static SharedPreferences prefs() {
++        return ApplicationLoader.applicationContext.getSharedPreferences("fleshgram", Context.MODE_PRIVATE);
++    }
++
++    // ---------- Поиск значка ----------
++
++    private static synchronized void ensureLoaded() {
++        if (!loadedFromDisk) {
++            loadedFromDisk = true;
++            parseBadges(prefs().getString("badges", "[]"));
++            for (String x : prefs().getString("flagged", "").split(",")) {
++                try {
++                    if (!x.isEmpty()) {
++                        flagged.add(Long.parseLong(x));
++                    }
++                } catch (Exception ignore) {
++                }
++            }
++        }
++        if (!refreshing && System.currentTimeMillis() - lastRefresh > REFRESH_MS) {
++            refresh();
++        }
++    }
++
++    public static Badge forUser(long userId) {
++        ensureLoaded();
++        return isBanned() ? null : badges.get(userId);
++    }
++
++    /** Канал или группа: принимает id из TL (положительный), ищет как -id и как -100id. */
++    public static Badge forChat(long chatId) {
++        ensureLoaded();
++        if (isBanned()) {
++            return null;
++        }
++        Badge b = badges.get(-chatId);
++        if (b == null) {
++            b = badges.get(-1000000000000L - chatId);
++        }
++        return b;
++    }
++
++    public static Badge forDialog(long dialogId) {
++        return dialogId >= 0 ? forUser(dialogId) : forChat(-dialogId);
++    }
++
++
++    // ---------- Галочка везде ----------
++
++    private static void saveFlagged() {
++        StringBuilder sb = new StringBuilder();
++        for (Long id : flagged) {
++            sb.append(id).append(',');
++        }
++        prefs().edit().putString("flagged", sb.toString()).apply();
++    }
++
++    private static void mark(long key, boolean has, boolean[] verified) {
++        if (has && !verified[0]) {
++            verified[0] = true;
++            if (flagged.add(key)) {
++                saveFlagged();
++            }
++        } else if (!has && verified[0] && flagged.contains(key)) {
++            verified[0] = false;
++            flagged.remove(key);
++            saveFlagged();
++        }
++    }
++
++    /**
++     * Вызывать в начале MessagesController.putUser: держателю значка ставится user.verified,
++     * и ВСЕ экраны Telegram (имена в чатах, контакты, участники, упоминания) сами рисуют галочку.
++     * Свой цвет и форма рисуются там, где стоит FleshgramBadges.forUser.
++     */
++    public static void markUser(TLRPC.User u) {
++        if (u == null) {
++            return;
++        }
++        ensureLoaded();
++        boolean[] v = {u.verified};
++        mark(u.id, !isBanned() && badges.containsKey(u.id), v);
++        u.verified = v[0];
++    }
++
++    /** То же для каналов и групп: вызывать в начале MessagesController.putChat. */
++    public static void markChat(TLRPC.Chat c) {
++        if (c == null) {
++            return;
++        }
++        ensureLoaded();
++        boolean[] v = {c.verified};
++        mark(-c.id, forChat(c.id) != null, v);
++        c.verified = v[0];
++    }
++
++    // ---------- Рисование ----------
++
++    /**
++     * Форма галочки Telegram в цвете значка. У разработчика вместо звезды скруглённый квадрат,
++     * чтобы значок было видно отличным от остальных.
++     */
++    public static Drawable createDrawable(Badge b) {
++        Context ctx = ApplicationLoader.applicationContext;
++        Drawable area = ctx.getResources().getDrawable(R.drawable.verified_area).mutate();
++        Drawable background;
++        if ("developer".equals(b.type)) {
++            GradientDrawable g = new GradientDrawable();
++            g.setColor(b.color);
++            g.setCornerRadius(AndroidUtilities.dp(3.5f));
++            g.setSize(area.getIntrinsicWidth(), area.getIntrinsicHeight());
++            background = g;
++        } else {
++            area.setColorFilter(new PorterDuffColorFilter(b.color, PorterDuff.Mode.MULTIPLY));
++            background = area;
++        }
++        Drawable check = ctx.getResources().getDrawable(R.drawable.verified_check).mutate();
++        check.setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.MULTIPLY));
++        return new CombinedDrawable(background, check);
++    }
++
++    /** Общий drawable на цвет, для ячеек списка (границы выставляются прямо перед draw). */
++    public static synchronized Drawable getDrawable(Badge b) {
++        String key = b.type + b.color;
++        Drawable d = drawables.get(key);
++        if (d == null) {
++            d = createDrawable(b);
++            drawables.put(key, d);
++        }
++        return d;
++    }
++
++    // ---------- Загрузка списка ----------
++
++    private static boolean parseBadges(String json) {
++        try {
++            JSONArray arr = new JSONArray(json);
++            Map<Long, Badge> fresh = new HashMap<>();
++            for (int i = 0; i < arr.length(); i++) {
++                try {
++                    JSONObject o = arr.getJSONObject(i);
++                    long id = o.getLong("target_id");
++                    int color = Color.parseColor(o.optString("color", "#8A5CF6"));
++                    fresh.put(id, new Badge(id, o.optString("type"), o.optString("label"), color));
++                } catch (Exception e) {
++                    FileLog.e(e);
++                }
++            }
++            badges.clear();
++            badges.putAll(fresh);
++            synchronized (FleshgramBadges.class) {
++                drawables.clear();
++            }
++            return true;
++        } catch (Exception e) {
++            FileLog.e(e);
++            return false;
++        }
++    }
++
++    public static void refresh() {
++        if (refreshing) {
++            return;
++        }
++        refreshing = true;
++        Utilities.globalQueue.postRunnable(() -> {
++            boolean changed = false;
++            try {
++                Response r = request("badges", null);
++                if (r.status == 200 && r.body != null) {
++                    String old = prefs().getString("badges", null);
++                    if (!r.body.equals(old) && parseBadges(r.body)) {
++                        prefs().edit().putString("badges", r.body).apply();
++                        changed = true;
++                    }
++                    lastRefresh = System.currentTimeMillis();
++                } else {
++                    lastRefresh = System.currentTimeMillis() - REFRESH_MS + 30000; // повтор через 30 сек
++                }
++            } catch (Exception e) {
++                FileLog.e(e);
++                lastRefresh = System.currentTimeMillis() - REFRESH_MS + 30000;
++            } finally {
++                refreshing = false;
++            }
++            if (changed) {
++                AndroidUtilities.runOnUIThread(FleshgramBadges::notifyChanged);
++            }
++        });
++    }
++
++    private static void notifyChanged() {
++        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
++            NotificationCenter.getInstance(a).postNotificationName(NotificationCenter.dialogsNeedReload);
++        }
++    }
++
++    // ---------- Вход держателя значка ----------
++
++    public static String getToken() {
++        return prefs().getString("token", null);
++    }
++
++    public static long getSessionUserId() {
++        return prefs().getLong("user_id", 0);
++    }
++
++    public static void logout() {
++        prefs().edit().remove("token").remove("user_id").apply();
++    }
++
++    /** Код приходит от бота по команде /login. */
++    public static void login(String code, Callback cb) {
++        Map<String, String> q = new HashMap<>();
++        q.put("code", code);
++        call("auth", q, (status, body) -> {
++            if (status == 200) {
++                try {
++                    JSONObject o = new JSONObject(body);
++                    prefs().edit().putString("token", o.getString("token")).putLong("user_id", o.getLong("user_id")).apply();
++                } catch (Exception e) {
++                    FileLog.e(e);
++                    cb.done(500, body);
++                    return;
++                }
++            }
++            cb.done(status, body);
++        });
++    }
++
++    /** Значки, цвет которых этот человек может менять. */
++    public static void loadMine(Callback cb) {
++        Map<String, String> q = new HashMap<>();
++        q.put("token", String.valueOf(getToken()));
++        call("me", q, cb);
++    }
++
++    /** hex без решётки, например 8A5CF6. */
++    public static void setColor(long targetId, String hex, Callback cb) {
++        Map<String, String> q = new HashMap<>();
++        q.put("token", String.valueOf(getToken()));
++        q.put("color", hex);
++        call("badges/" + targetId + "/color", q, (status, body) -> {
++            if (status == 200) {
++                lastRefresh = 0;
++                refresh();
++            }
++            cb.done(status, body);
++        });
++    }
++
++    // ---------- Выдача (только владелец) ----------
++
++    /** self = цвет меняет сам получатель (для людей). */
++    public static void give(long targetId, String type, boolean self, Callback cb) {
++        Map<String, String> q = new HashMap<>();
++        q.put("token", String.valueOf(getToken()));
++        q.put("type", type);
++        q.put("self", self ? "1" : "0");
++        call("badges/" + targetId + "/give", q, reloadOnSuccess(cb));
++    }
++
++    public static void remove(long targetId, Callback cb) {
++        Map<String, String> q = new HashMap<>();
++        q.put("token", String.valueOf(getToken()));
++        call("badges/" + targetId + "/remove", q, reloadOnSuccess(cb));
++    }
++
++    private static Callback reloadOnSuccess(Callback cb) {
++        return (status, body) -> {
++            if (status == 200) {
++                lastRefresh = 0;
++                refresh();
++            }
++            cb.done(status, body);
++        };
++    }
++
++    // ---------- Подарки ----------
++
++    public static void loadCatalog(Callback cb) {
++        call("catalog", null, cb);
++    }
++
++    public static void loadGifts(long userId, Callback cb) {
++        Map<String, String> q = new HashMap<>();
++        q.put("owner_id", String.valueOf(userId));
++        call("gifts", q, cb);
++    }
++
++    /** number пустой = следующий свободный. */
++    public static void createGift(long ownerId, String model, String backdrop, String pattern, String number, Callback cb) {
++        Map<String, String> q = new HashMap<>();
++        q.put("token", String.valueOf(getToken()));
++        q.put("owner", String.valueOf(ownerId));
++        q.put("model", model);
++        q.put("backdrop", backdrop);
++        q.put("pattern", pattern);
++        q.put("number", number);
++        call("gifts/create", q, cb);
++    }
++
++    // ---------- Блокировка ----------
++
++    private static Dialog banDialog;
++    private static long lastBanCheck;
++
++    public static boolean isBanned() {
++        return prefs().getBoolean("banned", false);
++    }
++
++    public static void setBanned(long userId, boolean banned, Callback cb) {
++        Map<String, String> q = new HashMap<>();
++        q.put("token", String.valueOf(getToken()));
++        call("users/" + userId + (banned ? "/ban" : "/unban"), q, cb);
++    }
++
++    /** Вызывается из LaunchActivity.onResume. Серверу передаются только id вошедших аккаунтов. */
++    public static void gate(Activity activity) {
++        showBan(activity);
++        if (System.currentTimeMillis() - lastBanCheck < 60000) {
++            return;
++        }
++        StringBuilder ids = new StringBuilder();
++        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
++            if (UserConfig.getInstance(a).isClientActivated()) {
++                ids.append(UserConfig.getInstance(a).getClientUserId()).append(',');
++            }
++        }
++        if (ids.length() == 0) {
++            return;
++        }
++        lastBanCheck = System.currentTimeMillis();
++        Map<String, String> q = new HashMap<>();
++        q.put("ids", ids.toString());
++        call("status", q, (status, body) -> {
++            if (status != 200) {
++                return; // нет связи: остаётся прошлое состояние
++            }
++            try {
++                boolean banned = new JSONObject(body).getBoolean("banned");
++                if (banned != isBanned()) {
++                    prefs().edit().putBoolean("banned", banned).apply();
++                    notifyChanged();
++                }
++                showBan(activity);
++            } catch (Exception e) {
++                FileLog.e(e);
++            }
++        });
++    }
++
++    private static void showBan(Activity activity) {
++        try {
++            if (activity.isFinishing() || activity.isDestroyed()) {
++                return;
++            }
++            if (banDialog != null && (!isBanned() || banDialog.getOwnerActivity() != activity)) {
++                Dialog old = banDialog;
++                banDialog = null;
++                old.dismiss();
++            }
++            if (!isBanned() || banDialog != null && banDialog.isShowing()) {
++                return;
++            }
++            TextView text = new TextView(activity);
++            text.setText("Владелец Fleshgram закрыл тебе доступ к этому клиенту.\n\n"
++                    + "Твой аккаунт Telegram не затронут: пользуйся официальным приложением.");
++            text.setTextColor(Color.WHITE);
++            text.setTextSize(18);
++            text.setGravity(Gravity.CENTER);
++            text.setBackgroundColor(0xff17212b);
++            int pad = AndroidUtilities.dp(32);
++            text.setPadding(pad, pad, pad, pad);
++            banDialog = new Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
++            banDialog.setOwnerActivity(activity);
++            banDialog.setContentView(text);
++            banDialog.setCancelable(false);
++            banDialog.setOnKeyListener((d, key, event) -> {
++                if (key == KeyEvent.KEYCODE_BACK) {
++                    activity.moveTaskToBack(true);
++                }
++                return true;
++            });
++            banDialog.show();
++        } catch (Exception e) {
++            FileLog.e(e);
++        }
++    }
++
++    // ---------- Сеть ----------
++
++    private static void call(String path, Map<String, String> query, Callback cb) {
++        Utilities.globalQueue.postRunnable(() -> {
++            int status = 0;
++            String body = "";
++            try {
++                Response r = request(path, query);
++                status = r.status;
++                body = r.body;
++            } catch (Exception e) {
++                FileLog.e(e);
++            }
++            final int s = status;
++            final String b = body;
++            AndroidUtilities.runOnUIThread(() -> cb.done(s, b));
++        });
++    }
++
++    private static Response request(String path, Map<String, String> query) throws Exception {
++        HttpURLConnection c = (HttpURLConnection) new URL(API_URL + path).openConnection();
++        c.setConnectTimeout(10000);
++        c.setReadTimeout(45000); // Render может просыпаться до 30-50 сек
++        try {
++            // параметры (в том числе токен) идут в теле POST, а не в URL
++            if (query != null) {
++                byte[] data = new JSONObject(query).toString().getBytes("UTF-8");
++                c.setRequestMethod("POST");
++                c.setDoOutput(true);
++                c.setRequestProperty("Content-Type", "application/json");
++                OutputStream os = c.getOutputStream();
++                os.write(data);
++                os.close();
++            }
++            int code = c.getResponseCode();
++            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
++            ByteArrayOutputStream out = new ByteArrayOutputStream();
++            if (in != null) {
++                byte[] buf = new byte[4096];
++                int n;
++                while ((n = in.read(buf)) > 0) {
++                    out.write(buf, 0, n);
++                }
++                in.close();
++            }
++            Response r = new Response();
++            r.status = code;
++            r.body = out.toString("UTF-8");
++            return r;
++        } finally {
++            c.disconnect();
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
+index d651923..8a5e606 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
+@@ -60,6 +60,7 @@ import androidx.core.content.ContextCompat;
+ import androidx.core.graphics.ColorUtils;
+ import androidx.core.math.MathUtils;
+ 
++import org.telegram.messenger.FleshgramBadges;
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.ApplicationLoader;
+ import org.telegram.messenger.ChatObject;
+@@ -683,6 +684,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
+ 
+     private boolean drawVerified;
+     private boolean drawBotVerified;
++    private FleshgramBadges.Badge fleshgramBadge;
+     private boolean drawPremium;
+     private final View emojiStatusView;
+     private final AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable emojiStatus;
+@@ -1351,6 +1353,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
+         drawNameLock = false;
+         drawVerified = false;
+         drawBotVerified = false;
++        fleshgramBadge = null;
+         drawPremium = false;
+         drawForwardIcon = false;
+         drawGiftIcon = false;
+@@ -1552,6 +1555,10 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
+                             emojiStatus.setParticles(DialogObject.isEmojiStatusCollectible(chat.emoji_status), false);
+                         } else {
+                             drawVerified = !forbidVerified && chat.verified;
++                            if (!forbidVerified) {
++                                fleshgramBadge = FleshgramBadges.forChat(chat.id);
++                                drawVerified = drawVerified || fleshgramBadge != null;
++                            }
+                             drawBotVerified = !forbidVerified && chat.bot_verification_icon != 0;
+                         }
+                     } else if (user != null) {
+@@ -1567,6 +1574,10 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
+                             Theme.dialogs_spamDrawable.checkText();
+                         } else {
+                             drawVerified = !forbidVerified && user.verified;
++                            if (!forbidVerified) {
++                                fleshgramBadge = FleshgramBadges.forUser(user.id);
++                                drawVerified = drawVerified || fleshgramBadge != null;
++                            }
+                             drawBotVerified = !forbidVerified && !UserObject.isUserSelf(user) && user.bot_verification_icon != 0;
+                         }
+                         drawPremium = drawScam != DRAW_SCAM_SPAM && MessagesController.getInstance(currentAccount).isPremiumUser(user) && UserConfig.getInstance(currentAccount).clientUserId != user.id && user.id != 0;
+@@ -4573,10 +4584,16 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
+                 if ((!(useForceThreeLines || SharedConfig.useThreeLinesLayout) || isForumCell()) && hasTags()) {
+                     y -= dp(9);
+                 }
+-                setDrawableBounds(Theme.dialogs_verifiedDrawable, nameMuteLeft - dp(1), y);
+-                setDrawableBounds(Theme.dialogs_verifiedCheckDrawable, nameMuteLeft - dp(1), y);
+-                Theme.dialogs_verifiedDrawable.draw(canvas);
+-                Theme.dialogs_verifiedCheckDrawable.draw(canvas);
++                if (fleshgramBadge != null) {
++                    Drawable fleshgramDrawable = FleshgramBadges.getDrawable(fleshgramBadge);
++                    setDrawableBounds(fleshgramDrawable, nameMuteLeft - dp(1), y);
++                    fleshgramDrawable.draw(canvas);
++                } else {
++                    setDrawableBounds(Theme.dialogs_verifiedDrawable, nameMuteLeft - dp(1), y);
++                    setDrawableBounds(Theme.dialogs_verifiedCheckDrawable, nameMuteLeft - dp(1), y);
++                    Theme.dialogs_verifiedDrawable.draw(canvas);
++                    Theme.dialogs_verifiedCheckDrawable.draw(canvas);
++                }
+             } else if (drawPremium) {
+                 int y = dp(useForceThreeLines || SharedConfig.useThreeLinesLayout ? 12.5f : 15.5f);
+                 if ((!(useForceThreeLines || SharedConfig.useThreeLinesLayout) || isForumCell()) && hasTags()) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileSearchCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileSearchCell.java
+index 09db0b9..ee00b79 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileSearchCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileSearchCell.java
+@@ -8,6 +8,7 @@
+ 
+ package org.telegram.ui.Cells;
+ 
++import org.telegram.messenger.FleshgramBadges;
+ import org.telegram.messenger.FileLog;
+ import static org.telegram.messenger.AndroidUtilities.dp;
+ import static org.telegram.messenger.LocaleController.getString;
+@@ -809,9 +810,13 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
+ 
+     public void updateStatus(boolean verified, TLRPC.User user, TLRPC.Chat chat, boolean animated) {
+         statusDrawable.center = LocaleController.isRTL;
++        final FleshgramBadges.Badge fleshgramBadge = user != null ? FleshgramBadges.forUser(user.id) : chat != null ? FleshgramBadges.forChat(chat.id) : null;
+         if (isSpamMarked(user)) {
+             statusDrawable.set((Drawable) null, animated);
+             statusDrawable.setColor(Theme.getColor(Theme.key_chats_verifiedBackground, resourcesProvider));
++        } else if (allowEmojiStatus && fleshgramBadge != null) {
++            statusDrawable.set(FleshgramBadges.createDrawable(fleshgramBadge), animated);
++            statusDrawable.setColor(null);
+         } else if (allowEmojiStatus && verified) {
+             statusDrawable.set(new CombinedDrawable(Theme.dialogs_verifiedDrawable, Theme.dialogs_verifiedCheckDrawable, 0, 0), animated);
+             statusDrawable.setColor(null);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+index f1e5a20..05ba403 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+@@ -37,6 +37,7 @@ import android.widget.ImageView;
+ import androidx.annotation.NonNull;
+ import androidx.core.content.ContextCompat;
+ 
++import org.telegram.messenger.FleshgramBadges;
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.ApplicationLoader;
+ import org.telegram.messenger.ChatObject;
+@@ -958,6 +959,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
+             value = Emoji.replaceEmoji(value, titleTextView.getPaint().getFontMetricsInt(), false);
+         }
+         titleTextView.setText(value);
++        final FleshgramBadges.Badge fleshgramBadge = parentFragment != null ? FleshgramBadges.forDialog(parentFragment.getDialogId()) : null;
+         rightDrawableIsScam = false;
+         if (scam || fake || spam) {
+             rightDrawableIsScam = true;
+@@ -970,6 +972,10 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
+                 rightDrawable2ContentDescription = getString(type == ScamDrawable.TYPE_SPAM ? R.string.SpamBadge : R.string.ScamMessage);
+                 rightDrawableIsScamOrVerified = true;
+             }
++        } else if (fleshgramBadge != null) {
++            titleTextView.setRightDrawable2(FleshgramBadges.createDrawable(fleshgramBadge));
++            rightDrawableIsScamOrVerified = true;
++            rightDrawable2ContentDescription = fleshgramBadge.label;
+         } else if (verified) {
+             verifiedBackground = getResources().getDrawable(R.drawable.verified_area).mutate();
+             ThemeBind.drawableColorFilter(this, verifiedBackground, Theme.key_profile_verifiedBackground, resourcesProvider, PorterDuff.Mode.MULTIPLY);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/FleshgramGiftsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/FleshgramGiftsActivity.java
+new file mode 100644
+index 0000000..9a97c0d
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/FleshgramGiftsActivity.java
+@@ -0,0 +1,381 @@
++package org.telegram.ui;
++
++import static org.telegram.messenger.AndroidUtilities.dp;
++
++import android.content.Context;
++import android.graphics.Color;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.text.Editable;
++import android.text.InputFilter;
++import android.text.InputType;
++import android.text.TextWatcher;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.EditText;
++import android.widget.HorizontalScrollView;
++import android.widget.LinearLayout;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++import org.telegram.messenger.FleshgramBadges;
++import org.telegram.messenger.R;
++import org.telegram.ui.ActionBar.ActionBar;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.ActionBar.Theme;
++
++import java.util.ArrayList;
++import java.util.Iterator;
++
++/** Подарки Fleshgram в профиле. Это не NFT и не подарки Telegram. */
++public class FleshgramGiftsActivity extends BaseFragment {
++
++    private final long userId;
++    private Context context;
++    private LinearLayout form;
++    private LinearLayout list;
++    private LinearLayout previewBox;
++    private EditText number;
++
++    private final String[] titles = {"Модель", "Фон", "Узор"};
++    private final ArrayList<ArrayList<String>> options = new ArrayList<>();
++    private final ArrayList<ArrayList<View>> tiles = new ArrayList<>();
++    private final String[] picked = new String[3];
++    private JSONObject backdrops;
++
++    public FleshgramGiftsActivity(long userId) {
++        this.userId = userId;
++    }
++
++    @Override
++    public View createView(Context context) {
++        this.context = context;
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back);
++        actionBar.setTitle("Подарки Fleshgram");
++        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
++            @Override
++            public void onItemClick(int id) {
++                if (id == -1) {
++                    finishFragment();
++                }
++            }
++        });
++        ScrollView scroll = new ScrollView(context);
++        LinearLayout content = new LinearLayout(context);
++        content.setOrientation(LinearLayout.VERTICAL);
++        content.setPadding(dp(16), dp(16), dp(16), dp(32));
++        scroll.addView(content);
++        form = new LinearLayout(context);
++        form.setOrientation(LinearLayout.VERTICAL);
++        content.addView(form);
++        list = new LinearLayout(context);
++        list.setOrientation(LinearLayout.VERTICAL);
++        content.addView(list);
++        fragmentView = scroll;
++        fragmentView.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
++        loadCatalog();
++        return fragmentView;
++    }
++
++    @Override
++    public void onResume() {
++        super.onResume();
++        if (backdrops != null) {
++            renderForm(); // после входа в настройках форма появляется сразу
++        }
++    }
++
++    private void loadCatalog() {
++        FleshgramBadges.loadCatalog((status, body) -> {
++            if (isFinished) {
++                return;
++            }
++            try {
++                if (status != 200) {
++                    throw new Exception("status " + status);
++                }
++                JSONObject o = new JSONObject(body);
++                backdrops = o.getJSONObject("backdrops");
++                options.clear();
++                options.add(strings(o.getJSONArray("models")));
++                ArrayList<String> names = new ArrayList<>();
++                for (Iterator<String> it = backdrops.keys(); it.hasNext(); ) {
++                    names.add(it.next());
++                }
++                options.add(names);
++                options.add(strings(o.getJSONArray("patterns")));
++                for (int i = 0; i < 3; i++) {
++                    picked[i] = options.get(i).get(0);
++                }
++                renderForm();
++                loadGifts();
++            } catch (Exception e) {
++                form.removeAllViews();
++                TextView retry = button("Нет связи с сервером. Повторить");
++                form.addView(retry);
++                retry.setOnClickListener(v -> loadCatalog());
++            }
++        });
++    }
++
++    private ArrayList<String> strings(JSONArray a) throws Exception {
++        ArrayList<String> r = new ArrayList<>();
++        for (int i = 0; i < a.length(); i++) {
++            r.add(a.getString(i));
++        }
++        return r;
++    }
++
++    // ---------- Форма ----------
++
++    private void renderForm() {
++        form.removeAllViews();
++        tiles.clear();
++        if (FleshgramBadges.getToken() == null) {
++            TextView login = button("Войти, чтобы дарить");
++            form.addView(login);
++            login.setOnClickListener(v -> presentFragment(new FleshgramSettingsActivity()));
++            return;
++        }
++        previewBox = new LinearLayout(context);
++        form.addView(previewBox, new LinearLayout.LayoutParams(-1, -2));
++
++        for (int k = 0; k < 3; k++) {
++            form.addView(label(titles[k]), margin());
++            HorizontalScrollView hs = new HorizontalScrollView(context);
++            hs.setHorizontalScrollBarEnabled(false);
++            LinearLayout row = new LinearLayout(context);
++            hs.addView(row);
++            ArrayList<View> rowTiles = new ArrayList<>();
++            tiles.add(rowTiles);
++            for (String opt : options.get(k)) {
++                View t = tile(k, opt);
++                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(76), dp(68));
++                lp.rightMargin = dp(8);
++                row.addView(t, lp);
++                rowTiles.add(t);
++            }
++            form.addView(hs);
++        }
++
++        form.addView(label("Номер"), margin());
++        number = new EditText(context);
++        number.setHint("Свой номер, например 777 (пусто = следующий)");
++        number.setInputType(InputType.TYPE_CLASS_NUMBER);
++        number.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
++        number.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++        number.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
++        number.addTextChangedListener(new TextWatcher() {
++            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
++            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
++            @Override public void afterTextChanged(Editable s) {
++                updatePreview();
++            }
++        });
++        form.addView(number);
++        LinearLayout chips = new LinearLayout(context);
++        for (String n : new String[]{"1", "7", "77", "777", "1000"}) {
++            TextView chip = button(n);
++            chip.setPadding(dp(14), dp(6), dp(14), dp(6));
++            chip.setOnClickListener(v -> number.setText(n));
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
++            lp.rightMargin = dp(8);
++            chips.addView(chip, lp);
++        }
++        form.addView(chips, margin());
++
++        TextView send = button("Подарить");
++        form.addView(send, margin());
++        send.setOnClickListener(v -> {
++            send.setEnabled(false);
++            FleshgramBadges.createGift(userId, picked[0], picked[1], picked[2], number.getText().toString(), (status, body) -> {
++                if (isFinished) {
++                    return;
++                }
++                send.setEnabled(true);
++                if (status == 200) {
++                    toast("Подарок отправлен");
++                    number.setText("");
++                    loadGifts();
++                } else if (status == 409) {
++                    toast("Этот номер уже занят");
++                } else if (status == 429) {
++                    toast("Лимит подарков исчерпан");
++                } else if (status == 401) {
++                    FleshgramBadges.logout();
++                    renderForm();
++                } else {
++                    toast("Ошибка " + status);
++                }
++            });
++        });
++        updatePreview();
++        updateTiles();
++    }
++
++    private View tile(int k, String opt) {
++        TextView t = new TextView(context);
++        t.setTag(opt);
++        t.setGravity(Gravity.CENTER);
++        t.setTextSize(k == 1 ? 13 : 12);
++        t.setText(k == 0 ? icon(opt) + "\n" + opt : k == 2 ? mark(opt) + "\n" + opt : opt);
++        t.setOnClickListener(v -> {
++            picked[k] = opt;
++            updateTiles();
++            updatePreview();
++        });
++        return t;
++    }
++
++    private void updateTiles() {
++        int accent = Theme.getColor(Theme.key_featuredStickers_addButton);
++        for (int k = 0; k < tiles.size(); k++) {
++            for (View v : tiles.get(k)) {
++                String opt = (String) v.getTag();
++                boolean sel = opt.equals(picked[k]);
++                GradientDrawable g = new GradientDrawable();
++                g.setCornerRadius(dp(12));
++                g.setStroke(dp(sel ? 3 : 1), sel ? accent : 0x22000000);
++                TextView t = (TextView) v;
++                if (k == 1) {
++                    g.setColor(color(opt));
++                    t.setTextColor(Color.WHITE);
++                } else {
++                    g.setColor(Theme.getColor(Theme.key_windowBackgroundWhite));
++                    t.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++                }
++                t.setBackground(g);
++            }
++        }
++    }
++
++    private void updatePreview() {
++        if (previewBox == null) {
++            return;
++        }
++        previewBox.removeAllViews();
++        String n = number == null ? "" : number.getText().toString();
++        previewBox.addView(card(picked[0], picked[1], picked[2], n.isEmpty() ? "#авто" : "#" + n), new LinearLayout.LayoutParams(-1, -2));
++    }
++
++    private void loadGifts() {
++        FleshgramBadges.loadGifts(userId, (status, body) -> {
++            if (isFinished || status != 200) {
++                return;
++            }
++            try {
++                JSONArray a = new JSONArray(body);
++                list.removeAllViews();
++                if (a.length() > 0) {
++                    list.addView(label("Подарки пользователя"), margin());
++                }
++                for (int i = 0; i < a.length(); i++) {
++                    JSONObject g = a.getJSONObject(i);
++                    list.addView(card(g.getString("model"), g.getString("backdrop"), g.getString("pattern"), "#" + g.getInt("number")), margin());
++                }
++            } catch (Exception e) {
++                toast("Не удалось прочитать подарки");
++            }
++        });
++    }
++
++    // ---------- Рисование ----------
++
++    private LinearLayout card(String model, String backdrop, String pattern, String num) {
++        LinearLayout c = new LinearLayout(context);
++        c.setOrientation(LinearLayout.VERTICAL);
++        c.setGravity(Gravity.CENTER_HORIZONTAL);
++        c.setPadding(dp(16), dp(12), dp(16), dp(12));
++        int base = color(backdrop);
++        float[] hsv = new float[3];
++        Color.colorToHSV(base, hsv);
++        hsv[2] *= 0.6f;
++        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{base, Color.HSVToColor(hsv)});
++        bg.setCornerRadius(dp(16));
++        c.setBackground(bg);
++        String m = mark(pattern);
++        c.addView(text(m + "   " + m + "   " + m + "   " + m, 18, 0x66FFFFFF, false));
++        c.addView(text(icon(model), 64, Color.WHITE, false));
++        c.addView(text(model + " " + num, 20, Color.WHITE, true));
++        c.addView(text(backdrop + " · " + pattern, 13, 0xCCFFFFFF, false));
++        c.addView(text(m + "   " + m + "   " + m, 18, 0x66FFFFFF, false));
++        return c;
++    }
++
++    private TextView text(String s, int size, int color, boolean bold) {
++        TextView t = new TextView(context);
++        t.setText(s);
++        t.setTextSize(size);
++        t.setTextColor(color);
++        t.setGravity(Gravity.CENTER);
++        if (bold) {
++            t.setTypeface(Typeface.DEFAULT_BOLD);
++        }
++        return t;
++    }
++
++    private int color(String backdrop) {
++        try {
++            return Color.parseColor(backdrops.optString(backdrop, "#8A5CF6"));
++        } catch (Exception e) {
++            return 0xFF8A5CF6;
++        }
++    }
++
++    private String icon(String model) {
++        switch (model) {
++            case "Череп": return "💀";
++            case "Дракон": return "🐉";
++            case "Кристалл": return "💎";
++            case "Лиса": return "🦊";
++            case "Робот": return "🤖";
++            case "Призрак": return "👻";
++            case "Корона": return "👑";
++            case "Ракета": return "🚀";
++            default: return "🎁";
++        }
++    }
++
++    private String mark(String pattern) {
++        switch (pattern) {
++            case "Звёзды": return "✦";
++            case "Волны": return "〜";
++            case "Соты": return "⬡";
++            case "Сердца": return "♥";
++            case "Круги": return "◯";
++            default: return "✧";
++        }
++    }
++
++    private TextView label(String s) {
++        TextView t = text(s, 14, Theme.getColor(Theme.key_windowBackgroundWhiteGrayText), true);
++        t.setGravity(Gravity.START);
++        return t;
++    }
++
++    private TextView button(String s) {
++        TextView t = new TextView(context);
++        t.setText(s);
++        t.setTextSize(15);
++        t.setGravity(Gravity.CENTER);
++        t.setTextColor(Theme.getColor(Theme.key_featuredStickers_buttonText));
++        t.setPadding(dp(16), dp(12), dp(16), dp(12));
++        t.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(8),
++                Theme.getColor(Theme.key_featuredStickers_addButton),
++                Theme.getColor(Theme.key_featuredStickers_addButtonPressed)));
++        return t;
++    }
++
++    private LinearLayout.LayoutParams margin() {
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
++        lp.topMargin = dp(12);
++        return lp;
++    }
++
++    private void toast(String s) {
++        Toast.makeText(context, s, Toast.LENGTH_SHORT).show();
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/FleshgramSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/FleshgramSettingsActivity.java
+new file mode 100644
+index 0000000..02cbcfa
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/ui/FleshgramSettingsActivity.java
+@@ -0,0 +1,540 @@
++package org.telegram.ui;
++
++import static org.telegram.messenger.AndroidUtilities.dp;
++
++import android.content.Context;
++import android.graphics.Color;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.os.Bundle;
++import android.text.Editable;
++import android.text.InputType;
++import android.text.TextWatcher;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.widget.EditText;
++import android.widget.LinearLayout;
++import android.widget.RadioButton;
++import android.widget.RadioGroup;
++import android.widget.ScrollView;
++import android.widget.TextView;
++import android.widget.Toast;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++import org.telegram.messenger.DialogObject;
++import org.telegram.messenger.FleshgramBadges;
++import org.telegram.messenger.R;
++import org.telegram.tgnet.TLRPC;
++import org.telegram.messenger.UserObject;
++import org.telegram.ui.ActionBar.ActionBar;
++import org.telegram.ui.ActionBar.BaseFragment;
++import org.telegram.ui.ActionBar.Theme;
++
++/**
++ * Настройки значков Fleshgram: вход по коду из бота и смена цвета значков,
++ * которые выдал владелец. Это не проверка Telegram.
++ */
++public class FleshgramSettingsActivity extends BaseFragment {
++
++    private static final String[] PRESETS = {
++            "#8A5CF6", "#1E88E5", "#26A69A", "#43A047", "#F9A825", "#FF7A59", "#E53935", "#EC407A"
++    };
++
++    private Context context;
++    private LinearLayout content;
++    private boolean isOwner;
++    private long selectedId;
++    private TextView selectedView;
++
++    @Override
++    public View createView(Context context) {
++        this.context = context;
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back);
++        actionBar.setAllowOverlayTitle(true);
++        actionBar.setTitle("Fleshgram");
++        actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
++            @Override
++            public void onItemClick(int id) {
++                if (id == -1) {
++                    finishFragment();
++                }
++            }
++        });
++
++        ScrollView scroll = new ScrollView(context);
++        scroll.setFillViewport(true);
++        content = new LinearLayout(context);
++        content.setOrientation(LinearLayout.VERTICAL);
++        content.setPadding(dp(16), dp(16), dp(16), dp(24));
++        scroll.addView(content);
++        fragmentView = scroll;
++        fragmentView.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
++
++        render();
++        return fragmentView;
++    }
++
++    private boolean alive() {
++        return content != null && !isFinished;
++    }
++
++    private void render() {
++        content.removeAllViews();
++        addText("Значки Fleshgram", 20, true, Theme.key_windowBackgroundWhiteBlackText, 0);
++        addText(FleshgramBadges.DISCLAIMER, 14, false, Theme.key_windowBackgroundWhiteGrayText, 4);
++        if (FleshgramBadges.getToken() == null) {
++            renderLogin();
++        } else {
++            renderMine();
++        }
++    }
++
++    // ---------- Вход ----------
++
++    private void renderLogin() {
++        addText("Чтобы менять цвет своего значка, войди как получатель значка.\n\n"
++                + "1. Открой бота @" + FleshgramBadges.BOT_USERNAME + " и отправь ему /login\n"
++                + "2. Введи полученный код ниже.", 15, false, Theme.key_windowBackgroundWhiteBlackText, 16);
++
++        final EditText code = field("Код из бота", InputType.TYPE_CLASS_NUMBER, 6);
++        content.addView(code, matchWrap(12));
++
++        final TextView login = button("Войти");
++        content.addView(login, matchWrap(12));
++        login.setOnClickListener(v -> {
++            String c = code.getText().toString().trim();
++            if (c.length() != 6) {
++                toast("Код состоит из 6 цифр");
++                return;
++            }
++            login.setEnabled(false);
++            login.setText("Проверяю…");
++            FleshgramBadges.login(c, (status, body) -> {
++                if (!alive()) {
++                    return;
++                }
++                if (status == 200) {
++                    toast("Вход выполнен");
++                    render();
++                    return;
++                }
++                login.setEnabled(true);
++                login.setText("Войти");
++                toast(errorText(status));
++            });
++        });
++    }
++
++    // ---------- Мои значки ----------
++
++    private void renderMine() {
++        addText("Вы вошли как " + FleshgramBadges.getSessionUserId(), 15, false, Theme.key_windowBackgroundWhiteBlackText, 16);
++        final TextView status = addText("Загружаю значки…", 14, false, Theme.key_windowBackgroundWhiteGrayText, 8);
++
++        TextView logout = button("Выйти");
++        content.addView(logout, matchWrap(12));
++        logout.setOnClickListener(v -> {
++            FleshgramBadges.logout();
++            render();
++        });
++
++        FleshgramBadges.loadMine((s, body) -> {
++            if (!alive()) {
++                return;
++            }
++            if (s == 401) {
++                FleshgramBadges.logout();
++                toast("Сессия закончилась, войди снова");
++                render();
++                return;
++            }
++            if (s != 200) {
++                status.setText(errorText(s));
++                return;
++            }
++            try {
++                JSONObject me = new JSONObject(body);
++                JSONArray list = me.getJSONArray("editable");
++                isOwner = me.optBoolean("owner");
++                if (isOwner) {
++                    addGrantCard();
++                    JSONArray banned = me.optJSONArray("banned");
++                    for (int i = 0; banned != null && i < banned.length(); i++) {
++                        final long uid = banned.getLong(i);
++                        TextView unban = button("Разблокировать: " + peerName(uid) + " (" + uid + ")");
++                        content.addView(unban, matchWrap(8));
++                        unban.setOnClickListener(v -> changeBan(uid, false));
++                    }
++                }
++                if (list.length() == 0 && isOwner) {
++                    status.setText("Значков пока нет.");
++                    return;
++                }
++                if (list.length() == 0) {
++                    status.setText("Тебе пока не выдавали значков. Значки выдаёт владелец бота.");
++                    return;
++                }
++                status.setText(isOwner ? "Ты владелец: можно выдавать и снимать значки." : "Значки, цвет которых ты можешь менять:");
++                for (int i = 0; i < list.length(); i++) {
++                    addBadgeCard(list.getJSONObject(i));
++                }
++            } catch (Exception e) {
++                status.setText("Не удалось прочитать ответ сервера");
++            }
++        });
++    }
++
++    private void addBadgeCard(JSONObject b) {
++        final long id = b.optLong("target_id");
++        final String label = b.optString("label");
++        final String startColor = b.optString("color", PRESETS[0]);
++
++        LinearLayout card = new LinearLayout(context);
++        card.setOrientation(LinearLayout.VERTICAL);
++        card.setPadding(dp(16), dp(16), dp(16), dp(16));
++        card.setBackground(rounded(Theme.getColor(Theme.key_windowBackgroundWhite), 12, false));
++        content.addView(card, matchWrap(12));
++
++        // заголовок с превью
++        LinearLayout head = new LinearLayout(context);
++        head.setOrientation(LinearLayout.HORIZONTAL);
++        head.setGravity(Gravity.CENTER_VERTICAL);
++        final View preview = new View(context);
++        preview.setBackground(rounded(parse(startColor), 12, true));
++        head.addView(preview, new LinearLayout.LayoutParams(dp(24), dp(24)));
++        TextView title = text(peerName(id) + "\n" + label + " · id " + id, 15, false, Theme.key_windowBackgroundWhiteBlackText);
++        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-2, -2);
++        tp.leftMargin = dp(12);
++        head.addView(title, tp);
++        card.addView(head, matchWrap(0));
++
++        final EditText hex = field("#RRGGBB", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS, 7);
++        hex.setText(startColor.toUpperCase());
++        hex.addTextChangedListener(new TextWatcher() {
++            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
++            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
++            @Override
++            public void afterTextChanged(Editable e) {
++                if (valid(e.toString())) {
++                    preview.setBackground(rounded(parse(e.toString()), 12, true));
++                }
++            }
++        });
++
++        // готовые цвета
++        LinearLayout presets = new LinearLayout(context);
++        presets.setOrientation(LinearLayout.HORIZONTAL);
++        for (final String p : PRESETS) {
++            View sw = new View(context);
++            sw.setBackground(rounded(parse(p), 16, true));
++            sw.setOnClickListener(v -> hex.setText(p));
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(32), dp(32));
++            lp.rightMargin = dp(8);
++            presets.addView(sw, lp);
++        }
++        card.addView(presets, matchWrap(12));
++        card.addView(hex, matchWrap(8));
++
++        final TextView save = button("Сохранить цвет");
++        card.addView(save, matchWrap(8));
++        if (isOwner) {
++            final TextView remove = button("Снять значок");
++            card.addView(remove, matchWrap(8));
++            final boolean[] confirm = {false};
++            remove.setOnClickListener(v -> {
++                if (!confirm[0]) {
++                    confirm[0] = true;
++                    remove.setText("Нажми ещё раз, чтобы снять");
++                    return;
++                }
++                remove.setEnabled(false);
++                FleshgramBadges.remove(id, (status, body) -> {
++                    if (!alive()) {
++                        return;
++                    }
++                    if (status == 200) {
++                        toast("Значок снят");
++                        render();
++                    } else {
++                        remove.setEnabled(true);
++                        toast(ownerError(status));
++                    }
++                });
++            });
++        }
++        save.setOnClickListener(v -> {
++            String value = hex.getText().toString().trim();
++            if (!valid(value)) {
++                toast("Цвет в формате #RRGGBB");
++                return;
++            }
++            save.setEnabled(false);
++            FleshgramBadges.setColor(id, value.substring(1), (status, body) -> {
++                if (!alive()) {
++                    return;
++                }
++                save.setEnabled(true);
++                if (status == 401) {
++                    FleshgramBadges.logout();
++                    toast("Сессия закончилась, войди снова");
++                    render();
++                } else {
++                    toast(status == 200 ? "Цвет сохранён" : errorText(status));
++                }
++            });
++        });
++    }
++
++    // ---------- Выдача (владелец) ----------
++
++    private void addGrantCard() {
++        LinearLayout card = new LinearLayout(context);
++        card.setOrientation(LinearLayout.VERTICAL);
++        card.setPadding(dp(16), dp(16), dp(16), dp(16));
++        card.setBackground(rounded(Theme.getColor(Theme.key_windowBackgroundWhite), 12, false));
++        content.addView(card, matchWrap(12));
++
++        card.addView(text("Выдать значок", 17, true, Theme.key_windowBackgroundWhiteBlackText), matchWrap(0));
++
++        TextView pick = button("Выбрать из чатов");
++        card.addView(pick, matchWrap(12));
++        pick.setOnClickListener(v -> openPicker());
++
++        final EditText query = field("или @username / id", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 64);
++        card.addView(query, matchWrap(8));
++        TextView find = button("Найти");
++        card.addView(find, matchWrap(8));
++        find.setOnClickListener(v -> find(query.getText().toString().trim()));
++
++        selectedView = text("", 15, true, Theme.key_windowBackgroundWhiteBlackText);
++        card.addView(selectedView, matchWrap(12));
++        showSelected();
++
++        final String[] types = {"verified", "admin", "developer"};
++        final String[] names = {"Подтверждён", "Админ", "Разработчик"};
++        RadioGroup group = new RadioGroup(context);
++        for (int i = 0; i < types.length; i++) {
++            RadioButton r = new RadioButton(context);
++            r.setId(i + 1);
++            r.setText(names[i]);
++            r.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++            group.addView(r);
++        }
++        group.check(1);
++        card.addView(group, matchWrap(8));
++
++        final TextView give = button("Выдать");
++        card.addView(give, matchWrap(8));
++        give.setOnClickListener(v -> {
++            if (selectedId == 0) {
++                toast("Сначала выбери, кому выдать");
++                return;
++            }
++            TLRPC.User user = selectedId > 0 ? getMessagesController().getUser(selectedId) : null;
++            boolean self = selectedId > 0 && (user == null || !user.bot);
++            give.setEnabled(false);
++            FleshgramBadges.give(storageId(selectedId), types[group.getCheckedRadioButtonId() - 1], self, (status, body) -> {
++                if (!alive()) {
++                    return;
++                }
++                give.setEnabled(true);
++                if (status == 200) {
++                    toast("Значок выдан");
++                    selectedId = 0;
++                    render();
++                } else {
++                    toast(ownerError(status));
++                }
++            });
++        });
++
++        final TextView ban = button("Заблокировать в Fleshgram");
++        card.addView(ban, matchWrap(8));
++        final long[] confirm = {0};
++        ban.setOnClickListener(v -> {
++            TLRPC.User user = selectedId > 0 ? getMessagesController().getUser(selectedId) : null;
++            if (selectedId <= 0 || user != null && user.bot) {
++                toast("Выбери человека");
++            } else if (confirm[0] != selectedId) {
++                confirm[0] = selectedId;
++                toast("Нажми ещё раз, чтобы заблокировать " + peerName(selectedId));
++            } else {
++                changeBan(selectedId, true);
++            }
++        });
++    }
++
++    private void changeBan(long userId, boolean banned) {
++        FleshgramBadges.setBanned(userId, banned, (status, body) -> {
++            if (!alive()) {
++                return;
++            }
++            if (status == 200) {
++                toast(banned ? "Заблокирован" : "Разблокирован");
++                render();
++            } else {
++                toast(ownerError(status));
++            }
++        });
++    }
++
++    private void openPicker() {
++        Bundle args = new Bundle();
++        args.putBoolean("onlySelect", true);
++        args.putBoolean("checkCanWrite", false);
++        args.putInt("dialogsType", DialogsActivity.DIALOGS_TYPE_DEFAULT);
++        DialogsActivity picker = new DialogsActivity(args);
++        picker.setDelegate((fragment, dids, message, param, notify, scheduleDate, scheduleRepeatPeriod, topicsFragment) -> {
++            if (dids.isEmpty()) {
++                return false;
++            }
++            long did = dids.get(0).dialogId;
++            if (DialogObject.isEncryptedDialog(did)) {
++                toast("Секретный чат выбрать нельзя");
++                return false;
++            }
++            selectedId = did;
++            showSelected();
++            fragment.finishFragment();
++            return true;
++        });
++        presentFragment(picker);
++    }
++
++    private void find(String q) {
++        if (q.matches("^-?[1-9][0-9]{0,15}$")) {
++            long id = Long.parseLong(q);
++            // id вида -100... приводим к внутреннему виду диалога
++            selectedId = id < -1000000000000L ? id + 1000000000000L : id;
++            showSelected();
++            return;
++        }
++        String name = q.replaceFirst("^(https?://)?t\\.me/", "").replaceFirst("^@", "");
++        if (!name.matches("^[A-Za-z0-9_]{3,32}$")) {
++            toast("Введи @username или id");
++            return;
++        }
++        getMessagesController().getUserNameResolver().resolve(name, null, peerId -> {
++            if (!alive()) {
++                return;
++            }
++            if (peerId == null || peerId == Long.MAX_VALUE) {
++                toast("Не найдено");
++                return;
++            }
++            selectedId = peerId;
++            showSelected();
++        });
++    }
++
++    private void showSelected() {
++        if (selectedView != null) {
++            selectedView.setText(selectedId == 0 ? "Никто не выбран" : "Кому: " + peerName(selectedId) + " (id " + storageId(selectedId) + ")");
++        }
++    }
++
++    /** Каналы и группы хранятся на сервере как -100id. */
++    private long storageId(long dialogId) {
++        return dialogId < 0 && dialogId > -1000000000000L ? dialogId - 1000000000000L : dialogId;
++    }
++
++    /** Принимает и id диалога, и id с сервера (-100...). */
++    private String peerName(long id) {
++        if (id > 0) {
++            TLRPC.User user = getMessagesController().getUser(id);
++            return user != null ? UserObject.getUserName(user) : "Пользователь";
++        }
++        long chatId = id < -1000000000000L ? -(id + 1000000000000L) : -id;
++        TLRPC.Chat chat = getMessagesController().getChat(chatId);
++        return chat != null ? chat.title : "Канал или группа";
++    }
++
++    private String ownerError(int status) {
++        return status == 403 ? "Это может делать только владелец" : errorText(status);
++    }
++
++    // ---------- Мелочи ----------
++
++    private String errorText(int status) {
++        switch (status) {
++            case 403: return "Неверный или просроченный код";
++            case 429: return "Слишком много попыток, подожди минуту";
++            case 504: return "Сервер значков не отвечает";
++            case 0: return "Нет связи с сервером";
++            default: return "Ошибка " + status;
++        }
++    }
++
++    private boolean valid(String s) {
++        return s != null && s.matches("^#[0-9A-Fa-f]{6}$");
++    }
++
++    private int parse(String s) {
++        try {
++            return Color.parseColor(s);
++        } catch (Exception e) {
++            return Color.GRAY;
++        }
++    }
++
++    private void toast(String s) {
++        Toast.makeText(context, s, Toast.LENGTH_SHORT).show();
++    }
++
++    private GradientDrawable rounded(int color, int radiusDp, boolean oval) {
++        GradientDrawable g = new GradientDrawable();
++        g.setColor(color);
++        if (oval) {
++            g.setShape(GradientDrawable.OVAL);
++        } else {
++            g.setCornerRadius(dp(radiusDp));
++        }
++        return g;
++    }
++
++    private LinearLayout.LayoutParams matchWrap(int topDp) {
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
++        lp.topMargin = dp(topDp);
++        return lp;
++    }
++
++    private TextView text(String s, int sp, boolean bold, int colorKey) {
++        TextView t = new TextView(context);
++        t.setText(s);
++        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
++        t.setTextColor(Theme.getColor(colorKey));
++        if (bold) {
++            t.setTypeface(Typeface.DEFAULT_BOLD);
++        }
++        return t;
++    }
++
++    private TextView addText(String s, int sp, boolean bold, int colorKey, int topDp) {
++        TextView t = text(s, sp, bold, colorKey);
++        content.addView(t, matchWrap(topDp));
++        return t;
++    }
++
++    private EditText field(String hint, int inputType, int maxLen) {
++        EditText e = new EditText(context);
++        e.setHint(hint);
++        e.setInputType(inputType);
++        e.setSingleLine(true);
++        e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(maxLen)});
++        e.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++        e.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText));
++        return e;
++    }
++
++    private TextView button(String s) {
++        TextView t = text(s, 15, true, Theme.key_featuredStickers_buttonText);
++        t.setGravity(Gravity.CENTER);
++        t.setPadding(dp(16), dp(12), dp(16), dp(12));
++        t.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(8),
++                Theme.getColor(Theme.key_featuredStickers_addButton),
++                Theme.getColor(Theme.key_featuredStickers_addButtonPressed)));
++        return t;
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+index 52638cf..e7e2b77 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java
+@@ -7234,6 +7234,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
+     @Override
+     protected void onResume() {
+         super.onResume();
++        org.telegram.messenger.FleshgramBadges.gate(this);
+         WidgetMedia.onAppPaused(false);
+         isResumed = true;
+         PipCoordinator.getInstance().onActivityResume(this);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+index 9c844fe..6adba37 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -132,6 +132,7 @@ import androidx.viewpager.widget.PagerAdapter;
+ import androidx.viewpager.widget.ViewPager;
+ 
+ import org.telegram.PhoneFormat.PhoneFormat;
++import org.telegram.messenger.FleshgramBadges;
+ import org.telegram.messenger.AccountInstance;
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.ApplicationLoader;
+@@ -6409,6 +6410,22 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+         };
+         setupHeaderGlass();
+ 
++        if (userId > 0 && !org.telegram.messenger.FleshgramBadges.isBanned()) {
++            android.widget.TextView gifts = new android.widget.TextView(context);
++            gifts.setText("🎁 Подарки");
++            gifts.setTextSize(15);
++            gifts.setGravity(Gravity.CENTER);
++            gifts.setTextColor(Theme.getColor(Theme.key_featuredStickers_buttonText));
++            gifts.setPadding(AndroidUtilities.dp(24), 0, AndroidUtilities.dp(24), 0);
++            gifts.setBackground(Theme.createSimpleSelectorRoundRectDrawable(AndroidUtilities.dp(22),
++                    Theme.getColor(Theme.key_featuredStickers_addButton),
++                    Theme.getColor(Theme.key_featuredStickers_addButtonPressed)));
++            gifts.setOnClickListener(v -> presentFragment(new FleshgramGiftsActivity(userId)));
++            android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(-2, AndroidUtilities.dp(44), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
++            lp.bottomMargin = AndroidUtilities.dp(16) + AndroidUtilities.navigationBarHeight + additionFloatingButtonOffset;
++            ((ViewGroup) fragmentView).addView(gifts, lp);
++        }
++
+         ViewCompat.setOnApplyWindowInsetsListener(fragmentView, this::onApplyWindowInsets);
+         return fragmentView;
+     }
+@@ -12471,6 +12488,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                 if (user.scam || user.fake) {
+                     nameTextView.setRightDrawable2(getScamDrawable(user.scam ? 0 : 1));
+                     nameTextViewRightDrawable2ContentDescription = LocaleController.getString(R.string.ScamMessage);
++                } else if (FleshgramBadges.forUser(user.id) != null) {
++                    final FleshgramBadges.Badge fleshgramBadge = FleshgramBadges.forUser(user.id);
++                    nameTextView.setRightDrawable2(FleshgramBadges.createDrawable(fleshgramBadge));
++                    nameTextViewRightDrawable2ContentDescription = fleshgramBadge.label;
+                 } else if (user.verified) {
+                     nameTextView.setRightDrawable2(getVerifiedCrossfadeDrawable());
+                     nameTextViewRightDrawable2ContentDescription = LocaleController.getString(R.string.AccDescrVerified);
+@@ -12736,6 +12757,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                 if (chat.scam || chat.fake) {
+                     nameTextView.setRightDrawable2(getScamDrawable(chat.scam ? 0 : 1));
+                     nameTextViewRightDrawableContentDescription = LocaleController.getString(R.string.ScamMessage);
++                } else if (FleshgramBadges.forChat(chat.id) != null) {
++                    final FleshgramBadges.Badge fleshgramBadge = FleshgramBadges.forChat(chat.id);
++                    nameTextView.setRightDrawable2(FleshgramBadges.createDrawable(fleshgramBadge));
++                    nameTextViewRightDrawableContentDescription = fleshgramBadge.label;
+                 } else if (chat.verified) {
+                     nameTextView.setRightDrawable2(getVerifiedCrossfadeDrawable());
+                     nameTextViewRightDrawableContentDescription = LocaleController.getString(R.string.AccDescrVerified);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+index 6c90195..9cd5aa0 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java
+@@ -802,6 +802,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
+         items.add(SettingCell.Factory.of(7, IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom, R.drawable.settings_folders, getString(R.string.SettingsFolders), getString(R.string.SettingsFoldersInfo)));
+         items.add(SettingCell.Factory.of(8, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom, R.drawable.settings_devices, getString(R.string.SettingsDevices), getString(R.string.SettingsDevicesInfo)));
+         items.add(SettingCell.Factory.of(9, IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom, R.drawable.settings_power, getString(R.string.SettingsPowerSaving), getString(R.string.SettingsPowerSavingInfo)));
++        items.add(SettingCell.Factory.of(100, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_features, "Fleshgram", "Значки и цвет галочки"));
+         items.add(SettingCell.Factory.of(10, IconBackgroundColors.PURPLE.top, IconBackgroundColors.PURPLE.bottom, R.drawable.settings_language, getString(R.string.SettingsLanguage), LocaleController.getCurrentLanguageName()));
+ 
+         items.add(UItem.asShadow(null));
+@@ -907,6 +908,9 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
+             return;
+         }
+         switch (item.id) {
++            case 100:
++                presentSettingFragment(new FleshgramSettingsActivity());
++                break;
+             case 1:
+                 presentSettingFragment(new UserInfoActivity());
+                 break;
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+index 5e8a3a7..f8da825 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+@@ -4795,6 +4795,7 @@ public class MessagesController extends BaseController implements NotificationCe
+         if (user == null) {
+             return false;
+         }
++        FleshgramBadges.markUser(user);
+         fromCache = fromCache && user.id / 1000 != 333 && user.id != 777000;
+         TLRPC.User oldUser = users.get(user.id);
+         if (oldUser == user && !force) {
+@@ -4950,6 +4951,7 @@ public class MessagesController extends BaseController implements NotificationCe
+         if (chat == null) {
+             return;
+         }
++        FleshgramBadges.markChat(chat);
+         TLRPC.Chat oldChat = chats.get(chat.id);
+         if (oldChat == chat) {
+             return;
