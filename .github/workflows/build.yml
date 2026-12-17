@@ -1,0 +1,84 @@
+name: Build Fleshgram APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TG_COMMIT: 4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7
+      RELAY_URL: ${{ vars.RELAY_URL }}
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Проверка RELAY_URL
+        run: |
+          if [ -z "$RELAY_URL" ]; then
+            echo "::error::Задай переменную RELAY_URL (Settings -> Secrets and variables -> Actions -> Variables)"
+            exit 1
+          fi
+
+      - name: Скачать исходники Telegram
+        run: |
+          mkdir tg && cd tg
+          git init -q
+          git remote add origin https://github.com/DrKLO/Telegram.git
+          git fetch -q --depth 1 origin $TG_COMMIT
+          git checkout -q FETCH_HEAD
+
+      - name: Свои api_id и api_hash
+        run: |
+          if [ -z "$TG_API_ID" ] && [ -z "$TG_API_HASH" ]; then
+            echo "::warning::TG_API_ID/TG_API_HASH не заданы: берутся ключи по умолчанию (только для теста)"
+            exit 0
+          fi
+          if [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ]; then
+            echo "::error::Нужны оба секрета: TG_API_ID и TG_API_HASH"
+            exit 1
+          fi
+          case "$TG_API_ID" in (*[!0-9]*) echo "::error::TG_API_ID должен быть числом"; exit 1;; esac
+          F=tg/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          sed -i "s/public static int APP_ID = [0-9]*;/public static int APP_ID = $TG_API_ID;/" $F
+          sed -i "s/public static String APP_HASH = \"[0-9a-f]*\";/public static String APP_HASH = \"$TG_API_HASH\";/" $F
+          grep -c "APP_ID = $TG_API_ID;" $F
+
+      - name: Применить патч Fleshgram
+        run: |
+          cd tg
+          git apply --whitespace=nowarn ../fleshgram-android.patch
+          U="${RELAY_URL%/}/api/"
+          F=TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
+          sed -i "s#https://YOUR-SERVICE.onrender.com/api/#$U#" $F
+          grep -n "API_URL =" $F
+
+      - name: Только arm64 (быстрее сборка)
+        run: |
+          cd tg
+          sed -i 's/abiFilters "armeabi-v7a", "arm64-v8a", "x86", "x86_64"/abiFilters "arm64-v8a"/' TMessagesProj_App/build.gradle
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Android SDK и NDK
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Сборка
+        run: |
+          cd tg
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :TMessagesProj_App:assembleAfatDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fleshgram-apk
+          path: tg/TMessagesProj_App/build/outputs/apk/afat/debug/*.apk
