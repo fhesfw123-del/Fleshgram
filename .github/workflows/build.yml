@@ -8,13 +8,30 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 330
     env:
       TG_COMMIT: 4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7
       RELAY_URL: ${{ vars.RELAY_URL }}
       TG_API_ID: ${{ secrets.TG_API_ID }}
       TG_API_HASH: ${{ secrets.TG_API_HASH }}
     steps:
+      - name: Освободить место на диске
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Доп. очистка диска
+        run: |
+          sudo rm -rf /usr/share/swift /usr/local/share/boost /opt/microsoft /usr/local/share/powershell /opt/hostedtoolcache/CodeQL || true
+          sudo apt-get clean || true
+          df -h / | tail -1
+
       - uses: actions/checkout@v4
 
       - name: Проверка RELAY_URL
@@ -31,7 +48,6 @@ jobs:
           git remote add origin https://github.com/DrKLO/Telegram.git
           git fetch -q --depth 1 origin $TG_COMMIT
           git checkout -q FETCH_HEAD
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
           git submodule update --init --recursive --depth 1 --jobs 8 || git submodule update --init --recursive --jobs 8
           df -h / | tail -1
 
@@ -75,11 +91,38 @@ jobs:
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
+      - name: Восстановить кэш сборки
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tg/TMessagesProj/.cxx
+            tg/TMessagesProj/build
+            ~/.gradle/caches
+          key: fleshgram-${{ env.TG_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            fleshgram-${{ env.TG_COMMIT }}-
+
       - name: Сборка
+        timeout-minutes: 280
         run: |
           cd tg
           chmod +x gradlew
+          df -h / | tail -1
           ./gradlew --no-daemon --stacktrace :TMessagesProj_App:assembleAfatDebug
+
+      - name: Свободное место после сборки
+        if: always()
+        run: df -h / | tail -1
+
+      - name: Сохранить кэш сборки
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tg/TMessagesProj/.cxx
+            tg/TMessagesProj/build
+            ~/.gradle/caches
+          key: fleshgram-${{ env.TG_COMMIT }}-${{ github.run_id }}
 
       - name: Где APK
         run: find tg -name "*.apk" | head
