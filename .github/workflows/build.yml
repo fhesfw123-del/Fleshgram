@@ -30,6 +30,16 @@ jobs:
           sudo apt-get clean || true
           df -h / | tail -1
 
+      - name: Добавить swap
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 6G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+          df -h / | tail -1
+
       - uses: actions/checkout@v4
 
       - name: Проверка RELAY_URL
@@ -89,19 +99,56 @@ jobs:
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
+      - name: Восстановить кэш сборки
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tg/TMessagesProj/.cxx
+            tg/TMessagesProj/build
+            ~/.gradle/caches
+          key: fleshgram-${{ env.TG_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            fleshgram-${{ env.TG_COMMIT }}-
+
       - name: Сборка
         run: |
           cd tg
           chmod +x gradlew
+          mkdir -p ~/.gradle
+          cat > ~/.gradle/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m -XX:+UseSerialGC
+          org.gradle.workers.max=2
+          org.gradle.parallel=false
+          kotlin.daemon.jvmargs=-Xmx1g
+          EOF
           df -h / | tail -1
-          ./gradlew --no-daemon --stacktrace :TMessagesProj_App:assembleAfatDebug
+          free -h
+          ./gradlew --no-daemon --stacktrace --max-workers=2 :TMessagesProj_App:assembleAfatDebug
 
-      - name: Свободное место после сборки
+      - name: Состояние после сборки
         if: always()
-        run: df -h / | tail -1
+        run: |
+          df -h / | tail -1
+          free -h
+
+      - name: Сохранить кэш сборки
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tg/TMessagesProj/.cxx
+            tg/TMessagesProj/build
+            ~/.gradle/caches
+          key: fleshgram-${{ env.TG_COMMIT }}-${{ github.run_id }}
 
       - name: Где APK
         run: find tg -name "*.apk" | head
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fleshgram-apk
+          path: tg/**/*.apk
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
