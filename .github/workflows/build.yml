@@ -10,8 +10,8 @@ jobs:
     env:
       TG_COMMIT: 4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7
       RELAY_URL: ${{ vars.RELAY_URL }}
-      TG_API_ID: ${{ secrets.TG_API_ID }}
-      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+      TG_API_ID: ${{ secrets.TG_API_ID || vars.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH || vars.TG_API_HASH }}
     steps:
       - name: Освободить место на диске
         uses: jlumbroso/free-disk-space@main
@@ -73,15 +73,18 @@ jobs:
           F=tg/TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
           sed -i "s/public static int APP_ID = [0-9]*;/public static int APP_ID = $TG_API_ID;/" $F
           sed -i "s/public static String APP_HASH = \"[0-9a-f]*\";/public static String APP_HASH = \"$TG_API_HASH\";/" $F
-          grep -c "APP_ID = $TG_API_ID;" $F
+          grep -q "APP_ID = $TG_API_ID;" $F || { echo "::error::APP_ID не подставился"; exit 1; }
+          grep -q "APP_HASH = \"$TG_API_HASH\";" $F || { echo "::error::APP_HASH не подставился"; exit 1; }
 
       - name: Применить патч Fleshgram
         run: |
           cd tg
           git apply --whitespace=nowarn ../fleshgram-android.patch
+          git apply --whitespace=nowarn ../fleshgram-native-gifts.patch
           U="${RELAY_URL%/}/api/"
           F=TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
           sed -i "s#https://YOUR-SERVICE.onrender.com/api/#$U#" $F
+          sed -i 's/YOUR_BOT/Fleshgramandbot/g' $F TMessagesProj/src/main/java/org/telegram/ui/FleshgramSettingsActivity.java
           grep -n "API_URL =" $F
 
       - name: Только arm64 (быстрее сборка)
@@ -143,12 +146,6 @@ jobs:
 
       - name: Где APK
         run: find tg -name "*.apk" | head
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: fleshgram-apk
-          path: tg/**/*.apk
-          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
