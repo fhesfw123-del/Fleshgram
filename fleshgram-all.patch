@@ -1,0 +1,1287 @@
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadgeDrawable.java b/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadgeDrawable.java
+new file mode 100644
+index 0000000..a9e3284
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadgeDrawable.java
+@@ -0,0 +1,167 @@
++package org.telegram.messenger;
++
++import android.graphics.Canvas;
++import android.graphics.ColorFilter;
++import android.graphics.CornerPathEffect;
++import android.graphics.Paint;
++import android.graphics.Path;
++import android.graphics.PixelFormat;
++import android.graphics.RectF;
++import android.graphics.drawable.Drawable;
++
++/**
++ * Значок Fleshgram, нарисованный кодом (цвет и форма зависят от типа):
++ * verified - печать с галочкой, admin - щит с галочкой, developer - гаечный ключ и молоток.
++ * Не использует ресурсы и игнорирует внешний цветовой фильтр, поэтому Telegram не может его перекрасить.
++ */
++public class FleshgramBadgeDrawable extends Drawable {
++
++    private static int baseW, baseH;
++
++    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Paint check = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final Path shape = new Path();
++    private final Path tick = new Path();
++    private final RectF rect = new RectF();
++    private final String type;
++    private int alpha = 255;
++
++    public FleshgramBadgeDrawable(String type, int color) {
++        this.type = type == null ? "" : type;
++        fill.setStyle(Paint.Style.FILL);
++        fill.setColor(color | 0xFF000000);
++        stroke.setStyle(Paint.Style.STROKE);
++        stroke.setColor(color | 0xFF000000);
++        stroke.setStrokeCap(Paint.Cap.ROUND);
++        stroke.setStrokeJoin(Paint.Join.ROUND);
++        check.setStyle(Paint.Style.STROKE);
++        check.setColor(0xFFFFFFFF);
++        check.setStrokeCap(Paint.Cap.ROUND);
++        check.setStrokeJoin(Paint.Join.ROUND);
++
++        if (isDeveloper()) {
++            return;
++        }
++        if (isShield()) {
++            shape.moveTo(12f, 1.6f);
++            shape.lineTo(20.4f, 4.6f);
++            shape.lineTo(20.4f, 11f);
++            shape.cubicTo(20.4f, 16.4f, 16.9f, 20.6f, 12f, 22.4f);
++            shape.cubicTo(7.1f, 20.6f, 3.6f, 16.4f, 3.6f, 11f);
++            shape.lineTo(3.6f, 4.6f);
++            shape.close();
++            fill.setPathEffect(new CornerPathEffect(1.4f));
++        } else {
++            // печать: 16 лучей, углы скруглены
++            final int n = 16;
++            for (int i = 0; i < n * 2; i++) {
++                final double a = Math.PI * i / n - Math.PI / 2;
++                final float r = i % 2 == 0 ? 11.6f : 9.9f;
++                final float x = 12f + (float) Math.cos(a) * r;
++                final float y = 12f + (float) Math.sin(a) * r;
++                if (i == 0) {
++                    shape.moveTo(x, y);
++                } else {
++                    shape.lineTo(x, y);
++                }
++            }
++            shape.close();
++            fill.setPathEffect(new CornerPathEffect(1.6f));
++        }
++        tick.moveTo(7.6f, 12.3f);
++        tick.lineTo(10.7f, 15.3f);
++        tick.lineTo(16.6f, 8.9f);
++    }
++
++    private boolean isDeveloper() {
++        return "developer".equals(type);
++    }
++
++    private boolean isShield() {
++        return "admin".equals(type) || "owner".equals(type);
++    }
++
++    private static void ensureBase() {
++        if (baseW != 0) {
++            return;
++        }
++        try {
++            final Drawable d = ApplicationLoader.applicationContext.getResources().getDrawable(R.drawable.verified_area);
++            baseW = d.getIntrinsicWidth();
++            baseH = d.getIntrinsicHeight();
++        } catch (Exception ignore) {
++        }
++        if (baseW <= 0 || baseH <= 0) {
++            baseW = baseH = AndroidUtilities.dp(18);
++        }
++    }
++
++    @Override
++    public int getIntrinsicWidth() {
++        ensureBase();
++        return baseW;
++    }
++
++    @Override
++    public int getIntrinsicHeight() {
++        ensureBase();
++        return baseH;
++    }
++
++    @Override
++    public void draw(Canvas canvas) {
++        final android.graphics.Rect b = getBounds();
++        if (b.width() <= 0 || b.height() <= 0) {
++            return;
++        }
++        final float s = Math.min(b.width(), b.height()) / 24f;
++        fill.setAlpha(alpha);
++        stroke.setAlpha(alpha);
++        check.setAlpha(alpha);
++        canvas.save();
++        canvas.translate(b.left + (b.width() - 24f * s) / 2f, b.top + (b.height() - 24f * s) / 2f);
++        canvas.scale(s, s);
++        if (isDeveloper()) {
++            drawTools(canvas);
++        } else {
++            canvas.drawPath(shape, fill);
++            check.setStrokeWidth(2.3f);
++            canvas.drawPath(tick, check);
++        }
++        canvas.restore();
++    }
++
++    /** Гаечный ключ и молоток крест-накрест. */
++    private void drawTools(Canvas canvas) {
++        // молоток: ручка слева-снизу вправо-вверх, боёк поперёк
++        stroke.setStrokeWidth(2.4f);
++        canvas.drawLine(4.6f, 19.4f, 14.6f, 9.4f, stroke);
++        stroke.setStrokeWidth(4.6f);
++        stroke.setStrokeCap(Paint.Cap.BUTT);
++        canvas.drawLine(12.1f, 5.7f, 18.3f, 11.9f, stroke);
++        stroke.setStrokeCap(Paint.Cap.ROUND);
++        // ключ: ручка справа-снизу влево-вверх, на конце открытый зев
++        stroke.setStrokeWidth(2.4f);
++        canvas.drawLine(19.4f, 19.4f, 9.6f, 9.6f, stroke);
++        stroke.setStrokeWidth(2.6f);
++        rect.set(3.6f, 3.6f, 9.6f, 9.6f);
++        canvas.drawArc(rect, 262f, 286f, false, stroke);
++    }
++
++    @Override
++    public void setAlpha(int alpha) {
++        this.alpha = alpha;
++        invalidateSelf();
++    }
++
++    @Override
++    public void setColorFilter(ColorFilter colorFilter) {
++        // цвет значка задаёт сервер: внешний фильтр игнорируем
++    }
++
++    @Override
++    public int getOpacity() {
++        return PixelFormat.TRANSLUCENT;
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java b/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
+index 8a525c2..7e9d54e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
+@@ -179,26 +179,11 @@ public class FleshgramBadges {
+     // ---------- Рисование ----------
+ 
+     /**
+-     * Форма галочки Telegram в цвете значка. У разработчика вместо звезды скруглённый квадрат,
+-     * чтобы значок было видно отличным от остальных.
++     * verified - печать с галочкой, admin - щит с галочкой, developer - гаечный ключ и молоток.
++     * Рисуется кодом (FleshgramBadgeDrawable), Telegram не может его перекрасить.
+      */
+     public static Drawable createDrawable(Badge b) {
+-        Context ctx = ApplicationLoader.applicationContext;
+-        Drawable area = ctx.getResources().getDrawable(R.drawable.verified_area).mutate();
+-        Drawable background;
+-        if ("developer".equals(b.type)) {
+-            GradientDrawable g = new GradientDrawable();
+-            g.setColor(b.color);
+-            g.setCornerRadius(AndroidUtilities.dp(3.5f));
+-            g.setSize(area.getIntrinsicWidth(), area.getIntrinsicHeight());
+-            background = g;
+-        } else {
+-            area.setColorFilter(new PorterDuffColorFilter(b.color, PorterDuff.Mode.MULTIPLY));
+-            background = area;
+-        }
+-        Drawable check = ctx.getResources().getDrawable(R.drawable.verified_check).mutate();
+-        check.setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.MULTIPLY));
+-        return new CombinedDrawable(background, check);
++        return new FleshgramBadgeDrawable(b.type, b.color);
+     }
+ 
+     /** Общий drawable на цвет, для ячеек списка (границы выставляются прямо перед draw). */
+@@ -376,6 +361,10 @@ public class FleshgramBadges {
+     public static class Gift {
+         public final long ownerId;
+         public final String model;
++        /** Название подарка Telegram (например Plush Pepe), если подарок создан в новом формате «Подарок|Модель». */
++        public final String title;
++        /** Название модели без названия подарка. */
++        public final String modelName;
+         public final String backdrop;
+         public final String pattern;
+         public final int number;
+@@ -385,6 +374,9 @@ public class FleshgramBadges {
+         Gift(long ownerId, String model, String backdrop, String pattern, int number, int backdropColor) {
+             this.ownerId = ownerId;
+             this.model = model;
++            final int bar = model.indexOf('|');
++            this.title = bar > 0 ? model.substring(0, bar) : null;
++            this.modelName = bar > 0 ? model.substring(bar + 1) : model;
+             this.backdrop = backdrop;
+             this.pattern = pattern;
+             this.number = number;
+@@ -463,7 +455,22 @@ public class FleshgramBadges {
+      * Нативный объект подарка для ProfileGiftsView. Документа модели (TGS) нет, поэтому у модели document = null,
+      * а значок рисуется эмодзи, см. iconFor. slug пустой: по нему клик понимает, что это подарок Fleshgram.
+      */
++    private static final Map<Long, Long> giftOwners = new ConcurrentHashMap<>();
++
++    /** Владелец подарка Fleshgram (id пользователя), 0 если неизвестен: нужен, чтобы в карточке показать аватарку. */
++    public static long ownerOf(TL_stars.StarGift g) {
++        final Long id = g == null ? null : giftOwners.get(g.id);
++        return id == null ? 0 : id;
++    }
++
+     public static TL_stars.TL_starGiftUnique toStarGift(Gift g) {
++        giftOwners.put(-(10_000_000L + g.number), g.ownerId);
++        if (g.title != null) {
++            final TL_stars.TL_starGiftUnique real = toRealStarGift(g);
++            if (real != null) {
++                return real;
++            }
++        }
+         TL_stars.TL_starGiftUnique s = new TL_stars.TL_starGiftUnique();
+         s.id = -(10_000_000L + g.number); // номера на сервере уникальны; отрицательный id не пересекается с Telegram
+         s.gift_id = s.id;
+@@ -732,6 +739,9 @@ public class FleshgramBadges {
+             return result; // пока каталог Telegram не загружен, в список подарков ничего не отдаём: без document он бы упал
+         }
+         for (Gift g : giftsFor(ownerId)) {
++            if (!giftReady(g)) {
++                continue;
++            }
+             TL_stars.TL_savedStarGift saved = new TL_stars.TL_savedStarGift();
+             saved.gift = toStarGift(g);
+             saved.date = (int) (System.currentTimeMillis() / 1000);
+@@ -742,6 +752,191 @@ public class FleshgramBadges {
+         return result;
+     }
+ 
++    // ---------- Все подарки Telegram: подарок -> модели, фоны, узоры (настоящие, с картинками) ----------
++
++    /** Все варианты одного подарка Telegram. */
++    public static class GiftAttrs {
++        public final ArrayList<TL_stars.starGiftAttributeModel> models = new ArrayList<>();
++        public final ArrayList<TL_stars.starGiftAttributeBackdrop> backdrops = new ArrayList<>();
++        public final ArrayList<TL_stars.starGiftAttributePattern> patterns = new ArrayList<>();
++
++        public TL_stars.starGiftAttributeModel model(String name) {
++            for (TL_stars.starGiftAttributeModel m : models) {
++                if (name != null && name.equals(m.name)) {
++                    return m;
++                }
++            }
++            return null;
++        }
++
++        public TL_stars.starGiftAttributeBackdrop backdrop(String name) {
++            for (TL_stars.starGiftAttributeBackdrop m : backdrops) {
++                if (name != null && name.equals(m.name)) {
++                    return m;
++                }
++            }
++            return null;
++        }
++
++        public TL_stars.starGiftAttributePattern pattern(String name) {
++            for (TL_stars.starGiftAttributePattern m : patterns) {
++                if (name != null && name.equals(m.name)) {
++                    return m;
++                }
++            }
++            return null;
++        }
++    }
++
++    private static final Map<Long, GiftAttrs> attrsByGift = new ConcurrentHashMap<>();
++    private static final Set<Long> attrsLoading = ConcurrentHashMap.newKeySet();
++
++    /** Подарки каталога Telegram для выбора: сначала те, у которых есть уникальные версии. */
++    public static ArrayList<TL_stars.StarGift> pickableGifts() {
++        final ArrayList<TL_stars.StarGift> up = new ArrayList<>();
++        final ArrayList<TL_stars.StarGift> other = new ArrayList<>();
++        for (TL_stars.StarGift g : catalogGifts()) {
++            if (TextUtils.isEmpty(g.title)) {
++                continue;
++            }
++            if (g.can_upgrade || g.upgrade_variants > 0 || g.sold_out || g.availability_resale > 0) {
++                up.add(g);
++            } else {
++                other.add(g);
++            }
++        }
++        up.addAll(other);
++        return up;
++    }
++
++    public static TL_stars.StarGift catalogByTitle(String title) {
++        if (title == null) {
++            return null;
++        }
++        for (TL_stars.StarGift g : catalogGifts()) {
++            if (title.equals(g.title)) {
++                return g;
++            }
++        }
++        return null;
++    }
++
++    public static GiftAttrs cachedAttrs(long giftId) {
++        return attrsByGift.get(giftId);
++    }
++
++    private static void fillAttrs(GiftAttrs a, ArrayList<TL_stars.StarGiftAttribute> list) {
++        for (TL_stars.StarGiftAttribute x : list) {
++            if (x instanceof TL_stars.starGiftAttributeModel && ((TL_stars.starGiftAttributeModel) x).document != null) {
++                a.models.add((TL_stars.starGiftAttributeModel) x);
++            } else if (x instanceof TL_stars.starGiftAttributeBackdrop) {
++                a.backdrops.add((TL_stars.starGiftAttributeBackdrop) x);
++            } else if (x instanceof TL_stars.starGiftAttributePattern && ((TL_stars.starGiftAttributePattern) x).document != null) {
++                a.patterns.add((TL_stars.starGiftAttributePattern) x);
++            }
++        }
++    }
++
++    /**
++     * Грузит у Telegram ВСЕ модели, фоны и узоры подарка (так же, как фильтры в магазине подарков).
++     * done вызывается в UI-потоке; если ничего не нашли, в кэш кладётся пустой набор.
++     */
++    public static void loadAttrs(TL_stars.StarGift gift, Runnable done) {
++        if (gift == null) {
++            return;
++        }
++        if (attrsByGift.containsKey(gift.id)) {
++            if (done != null) {
++                done.run();
++            }
++            return;
++        }
++        if (!attrsLoading.add(gift.id)) {
++            return;
++        }
++        final int account = UserConfig.selectedAccount;
++        final TL_stars.getResaleStarGifts req = new TL_stars.getResaleStarGifts();
++        req.gift_id = gift.id;
++        req.offset = "";
++        req.limit = 1;
++        req.flags |= 1;
++        req.attributes_hash = 0;
++        final Runnable finish = () -> {
++            attrsLoading.remove(gift.id);
++            NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.starGiftsLoaded);
++            if (done != null) {
++                done.run();
++            }
++        };
++        org.telegram.tgnet.ConnectionsManager.getInstance(account).sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
++            final GiftAttrs a = new GiftAttrs();
++            if (res instanceof TL_stars.resaleStarGifts) {
++                fillAttrs(a, ((TL_stars.resaleStarGifts) res).attributes);
++            }
++            if (!a.models.isEmpty()) {
++                attrsByGift.put(gift.id, a);
++                finish.run();
++                return;
++            }
++            StarsController.getInstance(account).getStarGiftPreview(gift.id, preview -> {
++                if (preview != null) {
++                    fillAttrs(a, preview.sample_attributes);
++                }
++                attrsByGift.put(gift.id, a);
++                finish.run();
++            });
++        }));
++    }
++
++    /** Можно ли уже строить подарок (каталог и варианты подарка загружены). Иначе запускает загрузку. */
++    public static boolean giftReady(Gift g) {
++        if (g.title == null) {
++            return true;
++        }
++        final TL_stars.StarGift base = catalogByTitle(g.title);
++        if (base == null) {
++            return false;
++        }
++        if (attrsByGift.containsKey(base.id)) {
++            return true;
++        }
++        loadAttrs(base, null);
++        return false;
++    }
++
++    private static TL_stars.TL_starGiftUnique toRealStarGift(Gift g) {
++        final TL_stars.StarGift base = catalogByTitle(g.title);
++        if (base == null) {
++            return null;
++        }
++        final GiftAttrs at = attrsByGift.get(base.id);
++        if (at == null) {
++            return null;
++        }
++        final TL_stars.starGiftAttributeModel model = at.model(g.modelName);
++        final TL_stars.starGiftAttributeBackdrop backdrop = at.backdrop(g.backdrop);
++        final TL_stars.starGiftAttributePattern pattern = at.pattern(g.pattern);
++        if (model == null || backdrop == null || pattern == null) {
++            return null;
++        }
++        final TL_stars.TL_starGiftUnique s = new TL_stars.TL_starGiftUnique();
++        s.id = -(10_000_000L + g.number); // отрицательный id не пересекается с Telegram
++        s.gift_id = s.id;
++        s.title = base.title;
++        s.slug = "";
++        s.num = g.number;
++        s.availability_issued = g.number;
++        s.availability_total = Math.max(g.number, base.availability_total);
++        // owner_id не задан: иначе карточка покажет кнопки передачи/продажи (запросы к Telegram с несуществующим подарком)
++        final TLRPC.User owner = MessagesController.getInstance(UserConfig.selectedAccount).getUser(g.ownerId);
++        s.owner_name = owner != null ? UserObject.getUserName(owner) : "id " + g.ownerId;
++        // настоящие атрибуты Telegram вместе с редкостью и документами (картинками)
++        s.attributes.add(model);
++        s.attributes.add(backdrop);
++        s.attributes.add(pattern);
++        return s;
++    }
++
+     /** Эмодзи-заглушка вместо стикера модели. */
+     public static String iconFor(String model) {
+         switch (model) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramLogoDrawable.java b/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramLogoDrawable.java
+new file mode 100644
+index 0000000..5be06b2
+--- /dev/null
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FleshgramLogoDrawable.java
+@@ -0,0 +1,57 @@
++package org.telegram.messenger;
++
++import android.graphics.Canvas;
++import android.graphics.ColorFilter;
++import android.graphics.Paint;
++import android.graphics.PixelFormat;
++import android.graphics.Typeface;
++import android.graphics.drawable.Drawable;
++
++/** Надпись «Fleshgram» вместо картинки-логотипа Telegram в шапке списка чатов. Цвет задаётся цветовым фильтром темы. */
++public class FleshgramLogoDrawable extends Drawable {
++
++    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++    private final String text;
++    private final int width;
++    private final int height;
++
++    public FleshgramLogoDrawable(String text) {
++        this.text = text;
++        paint.setColor(0xFFFFFFFF);
++        paint.setTypeface(Typeface.DEFAULT_BOLD);
++        paint.setTextSize(AndroidUtilities.dp(21));
++        width = (int) Math.ceil(paint.measureText(text)) + AndroidUtilities.dp(2);
++        height = AndroidUtilities.dp(22);
++    }
++
++    @Override
++    public int getIntrinsicWidth() {
++        return width;
++    }
++
++    @Override
++    public int getIntrinsicHeight() {
++        return height;
++    }
++
++    @Override
++    public void draw(Canvas canvas) {
++        canvas.drawText(text, getBounds().left, getBounds().top + AndroidUtilities.dp(17.5f), paint);
++    }
++
++    @Override
++    public void setAlpha(int alpha) {
++        paint.setAlpha(alpha);
++    }
++
++    @Override
++    public void setColorFilter(ColorFilter colorFilter) {
++        paint.setColorFilter(colorFilter);
++        invalidateSelf();
++    }
++
++    @Override
++    public int getOpacity() {
++        return PixelFormat.TRANSLUCENT;
++    }
++}
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+index a96c7d9..8788580 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -122,6 +122,7 @@ import org.telegram.messenger.DownloadController;
+ import org.telegram.messenger.Emoji;
+ import org.telegram.messenger.FileLoader;
+ import org.telegram.messenger.FileLog;
++import org.telegram.messenger.FleshgramBadges;
+ import org.telegram.messenger.FlagSecureReason;
+ import org.telegram.messenger.ImageLoader;
+ import org.telegram.messenger.ImageLocation;
+@@ -17179,7 +17180,38 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         return "DELETED";
+     }
+ 
++    private Drawable fleshgramNameDrawable;
++    private FleshgramBadges.Badge fleshgramNameBadge;
++
++    /** Значок Fleshgram рядом с именем автора (вместо эмодзи-статуса). */
++    private Drawable getFleshgramAuthorStatus() {
++        FleshgramBadges.Badge badge = null;
++        if (currentUser != null) {
++            badge = FleshgramBadges.forUser(currentUser.id);
++        } else if (currentChat != null) {
++            if (currentMessageObject != null && currentChat.signature_profiles && currentMessageObject.messageOwner.from_id != null) {
++                final long did = DialogObject.getPeerDialogId(currentMessageObject.messageOwner.from_id);
++                badge = did >= 0 ? FleshgramBadges.forUser(did) : FleshgramBadges.forChat(-did);
++            }
++            if (badge == null) {
++                badge = FleshgramBadges.forChat(currentChat.id);
++            }
++        }
++        if (badge == null) {
++            return null;
++        }
++        if (fleshgramNameDrawable == null || fleshgramNameBadge != badge) {
++            fleshgramNameBadge = badge;
++            fleshgramNameDrawable = FleshgramBadges.createDrawable(badge);
++        }
++        return fleshgramNameDrawable;
++    }
++
+     private Object getAuthorStatus() {
++        final Drawable fleshgramStatus = getFleshgramAuthorStatus();
++        if (fleshgramStatus != null) {
++            return fleshgramStatus;
++        }
+         if (currentUser != null) {
+             Long emojiStatusId = UserObject.getEmojiStatusDocumentId(currentUser);
+             if (emojiStatusId != null) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
+index b28d565..8f304ff 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/DialogCell.java
+@@ -1547,7 +1547,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
+                         } else if (chat.fake) {
+                             drawScam = 2;
+                             Theme.dialogs_fakeDrawable.checkText();
+-                        } else if (DialogObject.getEmojiStatusDocumentId(chat.emoji_status) != 0) {
++                        } else if (DialogObject.getEmojiStatusDocumentId(chat.emoji_status) != 0 && (forbidVerified || FleshgramBadges.forChat(chat.id) == null)) {
+                             drawPremium = true;
+                             nameLayoutEllipsizeByGradient = true;
+                             emojiStatus.center = LocaleController.isRTL;
+@@ -1580,7 +1580,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
+                             }
+                             drawBotVerified = !forbidVerified && !UserObject.isUserSelf(user) && user.bot_verification_icon != 0;
+                         }
+-                        drawPremium = drawScam != DRAW_SCAM_SPAM && MessagesController.getInstance(currentAccount).isPremiumUser(user) && UserConfig.getInstance(currentAccount).clientUserId != user.id && user.id != 0;
++                        drawPremium = fleshgramBadge == null && drawScam != DRAW_SCAM_SPAM && MessagesController.getInstance(currentAccount).isPremiumUser(user) && UserConfig.getInstance(currentAccount).clientUserId != user.id && user.id != 0;
+                         if (drawPremium) {
+                             Long emojiStatusId = UserObject.getEmojiStatusDocumentId(user);
+                             emojiStatus.center = LocaleController.isRTL;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+index 976fd06..70bd5eb 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java
+@@ -985,7 +985,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
+             titleTextView.setRightDrawable2(verifiedDrawable);
+             rightDrawableIsScamOrVerified = true;
+             rightDrawable2ContentDescription = getString(R.string.AccDescrVerified);
+-        } else if (titleTextView.getRightDrawable2() instanceof ScamDrawable) {
++        } else if (titleTextView.getRightDrawable2() instanceof ScamDrawable || titleTextView.getRightDrawable2() instanceof org.telegram.messenger.FleshgramBadgeDrawable) {
+             titleTextView.setRightDrawable2(null);
+             rightDrawableIsScamOrVerified = false;
+             rightDrawable2ContentDescription = null;
+@@ -1006,7 +1006,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
+             }
+             emojiStatusDrawable.setColor(getThemedColor(Theme.key_profile_verifiedBackground));
+             titleTextView.setRightDrawable(emojiStatusDrawable);
+-            rightDrawableIsScamOrVerified = false;
++            rightDrawableIsScamOrVerified = fleshgramBadge != null && !(scam || fake || spam);
+             rightDrawableContentDescription = getString(R.string.AccDescrPremium);
+         } else {
+             titleTextView.setRightDrawable(null);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+index c986ae7..3a9a6c3 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+@@ -3438,7 +3438,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+             } else {
+                 statusDrawable = new AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable(null, dp(26));
+                 statusDrawable.center = true;
+-                logoDrawable = context.getResources().getDrawable(R.drawable.telegram_logo_2).mutate();
++                logoDrawable = new org.telegram.messenger.FleshgramLogoDrawable("Fleshgram");
+                 logoDrawable.setBounds(0, dp(2), logoDrawable.getIntrinsicWidth(), dp(2) + logoDrawable.getIntrinsicHeight());
+                 // a new drawable (also when the view is recreated after a theme switch made elsewhere): remember its tint, the
+                 // theme hook only recolors when the color differs from the last one applied
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/FleshgramSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/FleshgramSettingsActivity.java
+index e1acbfb..16af828 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/FleshgramSettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/FleshgramSettingsActivity.java
+@@ -3,6 +3,28 @@ package org.telegram.ui;
+ import static org.telegram.messenger.AndroidUtilities.dp;
+ 
+ import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.Paint;
++import android.graphics.PorterDuff;
++import android.graphics.PorterDuffColorFilter;
++import android.graphics.RadialGradient;
++import android.graphics.RectF;
++import android.graphics.Shader;
++import android.view.ViewGroup;
++
++import androidx.annotation.NonNull;
++import androidx.recyclerview.widget.GridLayoutManager;
++import androidx.recyclerview.widget.RecyclerView;
++
++import org.telegram.messenger.DocumentObject;
++import org.telegram.messenger.ImageLocation;
++import org.telegram.messenger.SvgHelper;
++import org.telegram.messenger.Utilities;
++import org.telegram.tgnet.tl.TL_stars;
++import org.telegram.ui.ActionBar.BottomSheet;
++import org.telegram.ui.Components.AnimatedEmojiDrawable;
++import org.telegram.ui.Components.BackupImageView;
++import org.telegram.ui.Stars.StarGiftPatterns;
+ import android.graphics.Color;
+ import android.graphics.Typeface;
+ import android.graphics.drawable.GradientDrawable;
+@@ -60,15 +82,17 @@ public class FleshgramSettingsActivity extends BaseFragment {
+ 
+     // состояние формы подарка
+     private LinearLayout giftBox;
+-    private LinearLayout giftPreviewBox;
++    private GiftPreviewView giftPreview;
+     private TextView giftOwnerView;
+     private EditText giftNumber;
+     private long giftOwnerId;
+-    private JSONObject giftBackdrops;
+-    private final ArrayList<ArrayList<String>> giftOptions = new ArrayList<>();
+-    private final ArrayList<ArrayList<View>> giftTiles = new ArrayList<>();
+-    private final String[] giftPicked = new String[3];
+-    private final String[] giftTitles = {"Модель", "Фон", "Узор"};
++    // выбор: сначала подарок Telegram, потом его модель, фон и узор (всё настоящее, с картинками)
++    private TL_stars.StarGift pickedGift;
++    private TL_stars.starGiftAttributeModel pickedModel;
++    private TL_stars.starGiftAttributeBackdrop pickedBackdrop;
++    private TL_stars.starGiftAttributePattern pickedPattern;
++    private final TextView[] pickRows = new TextView[4];
++    private static final String[] PICK_TITLES = {"Подарок", "Модель", "Фон", "Узор"};
+ 
+     @Override
+     public View createView(Context context) {
+@@ -497,73 +521,19 @@ public class FleshgramSettingsActivity extends BaseFragment {
+         giftBox = new LinearLayout(context);
+         giftBox.setOrientation(LinearLayout.VERTICAL);
+         card.addView(giftBox, matchWrap(0));
+-        if (giftBackdrops != null) {
+-            renderGiftForm();
+-        } else {
+-            loadGiftCatalog();
+-        }
+-    }
+-
+-    private void loadGiftCatalog() {
+-        final LinearLayout box = giftBox;
+-        box.removeAllViews();
+-        box.addView(text("Загружаю каталог…", 14, false, Theme.key_windowBackgroundWhiteGrayText), matchWrap(8));
+-        FleshgramBadges.loadCatalog((status, body) -> {
+-            if (!alive() || box != giftBox) {
+-                return;
+-            }
+-            try {
+-                if (status != 200) {
+-                    throw new Exception("status " + status);
+-                }
+-                JSONObject o = new JSONObject(body);
+-                JSONObject backdrops = o.getJSONObject("backdrops");
+-                ArrayList<String> names = new ArrayList<>();
+-                for (Iterator<String> it = backdrops.keys(); it.hasNext(); ) {
+-                    names.add(it.next());
+-                }
+-                ArrayList<ArrayList<String>> opts = new ArrayList<>();
+-                opts.add(strings(o.getJSONArray("models")));
+-                opts.add(names);
+-                opts.add(strings(o.getJSONArray("patterns")));
+-                for (int i = 0; i < 3; i++) {
+-                    if (opts.get(i).isEmpty()) {
+-                        throw new Exception("empty catalog");
+-                    }
+-                }
+-                giftBackdrops = backdrops;
+-                giftOptions.clear();
+-                giftOptions.addAll(opts);
+-                for (int i = 0; i < 3; i++) {
+-                    if (giftPicked[i] == null || !opts.get(i).contains(giftPicked[i])) {
+-                        giftPicked[i] = opts.get(i).get(0);
+-                    }
+-                }
+-                renderGiftForm();
+-            } catch (Exception e) {
+-                box.removeAllViews();
+-                TextView retry = button("Нет связи с сервером. Повторить");
+-                box.addView(retry, matchWrap(8));
+-                retry.setOnClickListener(v -> loadGiftCatalog());
+-            }
+-        });
+-    }
+-
+-    private ArrayList<String> strings(JSONArray a) throws Exception {
+-        ArrayList<String> r = new ArrayList<>();
+-        for (int i = 0; i < a.length(); i++) {
+-            r.add(a.getString(i));
+-        }
+-        return r;
++        // каталог подарков Telegram (картинки и названия приходят от самого Telegram)
++        StarsController.getInstance(currentAccount).loadStarGifts();
++        renderGiftForm();
+     }
+ 
+     private void renderGiftForm() {
+         final LinearLayout box = giftBox;
+         box.removeAllViews();
+-        giftTiles.clear();
+ 
+-        giftPreviewBox = new LinearLayout(context);
+-        box.addView(giftPreviewBox, matchWrap(12));
++        giftPreview = new GiftPreviewView(context);
++        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-1, dp(230));
++        pp.topMargin = dp(12);
++        box.addView(giftPreview, pp);
+ 
+         // получатель
+         box.addView(label("Кому"), matchWrap(12));
+@@ -581,25 +551,16 @@ public class FleshgramSettingsActivity extends BaseFragment {
+         box.addView(giftOwnerView, matchWrap(8));
+         showGiftOwner();
+ 
+-        // модель, фон, узор
+-        for (int k = 0; k < 3; k++) {
+-            box.addView(label(giftTitles[k]), matchWrap(12));
+-            HorizontalScrollView hs = new HorizontalScrollView(context);
+-            hs.setHorizontalScrollBarEnabled(false);
+-            LinearLayout row = new LinearLayout(context);
+-            row.setOrientation(LinearLayout.HORIZONTAL);
+-            hs.addView(row);
+-            ArrayList<View> rowTiles = new ArrayList<>();
+-            giftTiles.add(rowTiles);
+-            for (String opt : giftOptions.get(k)) {
+-                View t = giftTile(k, opt);
+-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(76), dp(68));
+-                lp.rightMargin = dp(8);
+-                row.addView(t, lp);
+-                rowTiles.add(t);
+-            }
+-            box.addView(hs, matchWrap(8));
++        // подарок -> модель -> фон -> узор
++        box.addView(label("Что дарим"), matchWrap(12));
++        for (int k = 0; k < 4; k++) {
++            final int kind = k;
++            TextView row = button("");
++            row.setOnClickListener(v -> showPicker(kind));
++            pickRows[k] = row;
++            box.addView(row, matchWrap(8));
+         }
++        updatePickRows();
+ 
+         // номер
+         box.addView(label("Номер"), matchWrap(12));
+@@ -610,7 +571,9 @@ public class FleshgramSettingsActivity extends BaseFragment {
+             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+             @Override
+             public void afterTextChanged(Editable e) {
+-                updateGiftPreview();
++                if (giftPreview != null) {
++                    giftPreview.invalidate();
++                }
+             }
+         });
+         box.addView(numberField, matchWrap(8));
+@@ -630,8 +593,325 @@ public class FleshgramSettingsActivity extends BaseFragment {
+         box.addView(send, matchWrap(12));
+         send.setOnClickListener(v -> sendGift(send, numberField));
+ 
+-        updateGiftTiles();
+-        updateGiftPreview();
++        giftPreview.refresh();
++    }
++
++    private void updatePickRows() {
++        final String[] names = {
++                pickedGift != null ? pickedGift.title : null,
++                pickedModel != null ? pickedModel.name : null,
++                pickedBackdrop != null ? pickedBackdrop.name : null,
++                pickedPattern != null ? pickedPattern.name : null
++        };
++        for (int k = 0; k < 4; k++) {
++            if (pickRows[k] != null) {
++                pickRows[k].setText(PICK_TITLES[k] + ": " + (names[k] != null ? names[k] : "не выбрано") + "  ›");
++                pickRows[k].setAlpha(k > 0 && pickedGift == null ? 0.5f : 1f);
++            }
++        }
++    }
++
++    /** Открывает список с картинками: 0 - подарки Telegram, 1 - модели, 2 - фоны, 3 - узоры выбранного подарка. */
++    private void showPicker(final int kind) {
++        if (getParentActivity() == null) {
++            return;
++        }
++        final ArrayList<Object> items = new ArrayList<>();
++        if (kind == 0) {
++            StarsController.getInstance(currentAccount).loadStarGifts();
++            items.addAll(FleshgramBadges.pickableGifts());
++            if (items.isEmpty()) {
++                toast("Каталог подарков Telegram ещё грузится, попробуй через пару секунд");
++                return;
++            }
++        } else {
++            if (pickedGift == null) {
++                toast("Сначала выбери подарок");
++                return;
++            }
++            final FleshgramBadges.GiftAttrs at = FleshgramBadges.cachedAttrs(pickedGift.id);
++            if (at == null) {
++                toast("Загружаю варианты подарка…");
++                FleshgramBadges.loadAttrs(pickedGift, () -> {
++                    if (alive()) {
++                        showPicker(kind);
++                    }
++                });
++                return;
++            }
++            items.addAll(kind == 1 ? at.models : kind == 2 ? at.backdrops : at.patterns);
++            if (items.isEmpty()) {
++                toast("У этого подарка нет вариантов");
++                return;
++            }
++        }
++        final Context ctx = getParentActivity();
++        LinearLayout root = new LinearLayout(ctx);
++        root.setOrientation(LinearLayout.VERTICAL);
++        TextView title = text(PICK_TITLES[kind], 18, true, Theme.key_windowBackgroundWhiteBlackText);
++        title.setGravity(Gravity.CENTER);
++        title.setPadding(dp(16), dp(16), dp(16), dp(8));
++        root.addView(title, new LinearLayout.LayoutParams(-1, -2));
++        RecyclerView list = new RecyclerView(ctx);
++        list.setLayoutManager(new GridLayoutManager(ctx, kind == 2 ? 4 : 3));
++        list.setClipToPadding(false);
++        list.setPadding(dp(8), 0, dp(8), dp(16));
++        final BottomSheet.Builder builder = new BottomSheet.Builder(ctx);
++        final BottomSheet[] sheet = new BottomSheet[1];
++        list.setAdapter(new PickAdapter(ctx, kind, items, obj -> {
++            applyPick(kind, obj);
++            if (sheet[0] != null) {
++                sheet[0].dismiss();
++            }
++        }));
++        root.addView(list, new LinearLayout.LayoutParams(-1, dp(440)));
++        builder.setCustomView(root);
++        sheet[0] = builder.create();
++        showDialog(sheet[0]);
++    }
++
++    private void applyPick(int kind, Object obj) {
++        if (kind == 0) {
++            final TL_stars.StarGift g = (TL_stars.StarGift) obj;
++            if (pickedGift == null || pickedGift.id != g.id) {
++                pickedGift = g;
++                pickedModel = null;
++                pickedBackdrop = null;
++                pickedPattern = null;
++                FleshgramBadges.loadAttrs(g, null);
++            }
++        } else if (kind == 1) {
++            pickedModel = (TL_stars.starGiftAttributeModel) obj;
++        } else if (kind == 2) {
++            pickedBackdrop = (TL_stars.starGiftAttributeBackdrop) obj;
++        } else {
++            pickedPattern = (TL_stars.starGiftAttributePattern) obj;
++        }
++        updatePickRows();
++        if (giftPreview != null) {
++            giftPreview.refresh();
++        }
++    }
++
++    private boolean isPicked(int kind, Object o) {
++        if (kind == 0) {
++            return pickedGift != null && pickedGift.id == ((TL_stars.StarGift) o).id;
++        } else if (kind == 1) {
++            return pickedModel != null && pickedModel.name != null && pickedModel.name.equals(((TL_stars.starGiftAttributeModel) o).name);
++        } else if (kind == 2) {
++            return pickedBackdrop != null && pickedBackdrop.name != null && pickedBackdrop.name.equals(((TL_stars.starGiftAttributeBackdrop) o).name);
++        }
++        return pickedPattern != null && pickedPattern.name != null && pickedPattern.name.equals(((TL_stars.starGiftAttributePattern) o).name);
++    }
++
++    private void setDoc(BackupImageView view, TLRPC.Document doc) {
++        if (doc == null) {
++            view.setImageDrawable(null);
++            return;
++        }
++        final SvgHelper.SvgDrawable svg = DocumentObject.getSvgThumb(doc, Theme.key_windowBackgroundGray, 0.3f);
++        view.setImage(ImageLocation.getForDocument(doc), "80_80", svg, doc);
++    }
++
++    private class PickAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
++        private final Context ctx;
++        private final int kind;
++        private final ArrayList<Object> items;
++        private final Utilities.Callback<Object> onPick;
++
++        PickAdapter(Context ctx, int kind, ArrayList<Object> items, Utilities.Callback<Object> onPick) {
++            this.ctx = ctx;
++            this.kind = kind;
++            this.items = items;
++            this.onPick = onPick;
++        }
++
++        @Override
++        public int getItemCount() {
++            return items.size();
++        }
++
++        @NonNull
++        @Override
++        public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
++            OptionCell cell = new OptionCell(ctx, kind);
++            cell.setLayoutParams(new RecyclerView.LayoutParams(-1, -2));
++            return new RecyclerView.ViewHolder(cell) {};
++        }
++
++        @Override
++        public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
++            final Object o = items.get(position);
++            final OptionCell cell = (OptionCell) holder.itemView;
++            cell.bind(o, isPicked(kind, o));
++            cell.setOnClickListener(v -> onPick.run(o));
++        }
++    }
++
++    /** Ячейка списка: картинка (или цвет фона) и название, у моделей ещё и редкость. */
++    private class OptionCell extends LinearLayout {
++        private final int kind;
++        private final BackupImageView image;
++        private final View swatch;
++        private final TextView nameView;
++
++        OptionCell(Context c, int kind) {
++            super(c);
++            this.kind = kind;
++            setOrientation(VERTICAL);
++            setGravity(Gravity.CENTER_HORIZONTAL);
++            setPadding(dp(4), dp(8), dp(4), dp(8));
++            image = new BackupImageView(c);
++            swatch = new View(c);
++            if (kind == 2) {
++                addView(swatch, new LinearLayout.LayoutParams(dp(56), dp(56)));
++            } else {
++                addView(image, new LinearLayout.LayoutParams(dp(64), dp(64)));
++            }
++            nameView = new TextView(c);
++            nameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
++            nameView.setGravity(Gravity.CENTER);
++            nameView.setMaxLines(2);
++            nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
++            nameView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
++            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
++            lp.topMargin = dp(4);
++            addView(nameView, lp);
++        }
++
++        void bind(Object o, boolean selected) {
++            String name = "";
++            if (kind == 0) {
++                final TL_stars.StarGift g = (TL_stars.StarGift) o;
++                setDoc(image, g.sticker);
++                name = g.title;
++            } else if (kind == 1) {
++                final TL_stars.starGiftAttributeModel m = (TL_stars.starGiftAttributeModel) o;
++                setDoc(image, m.document);
++                name = m.name;
++                final int pm = m.getRarityPermille();
++                if (pm > 0) {
++                    name += "\n" + (pm % 10 == 0 ? String.valueOf(pm / 10) : String.valueOf(pm / 10f)) + "%";
++                }
++            } else if (kind == 2) {
++                final TL_stars.starGiftAttributeBackdrop b = (TL_stars.starGiftAttributeBackdrop) o;
++                GradientDrawable g = new GradientDrawable();
++                g.setShape(GradientDrawable.OVAL);
++                g.setGradientType(GradientDrawable.RADIAL_GRADIENT);
++                g.setGradientRadius(dp(34));
++                g.setColors(new int[]{0xFF000000 | b.center_color, 0xFF000000 | b.edge_color});
++                swatch.setBackground(g);
++                name = b.name;
++            } else {
++                final TL_stars.starGiftAttributePattern p = (TL_stars.starGiftAttributePattern) o;
++                setDoc(image, p.document);
++                image.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText), PorterDuff.Mode.SRC_IN));
++                name = p.name;
++            }
++            nameView.setText(name);
++            GradientDrawable frame = new GradientDrawable();
++            frame.setCornerRadius(dp(12));
++            frame.setStroke(dp(selected ? 3 : 0), Theme.getColor(Theme.key_featuredStickers_addButton));
++            setBackground(frame);
++        }
++    }
++
++    /** Предпросмотр: фон, узор и модель настоящего подарка Telegram. */
++    private class GiftPreviewView extends View {
++        private AnimatedEmojiDrawable modelDrawable, patternDrawable;
++        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final Paint titlePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        private final RectF rect = new RectF();
++        private boolean attached;
++
++        GiftPreviewView(Context c) {
++            super(c);
++            titlePaint.setTextAlign(Paint.Align.CENTER);
++            titlePaint.setTypeface(Typeface.DEFAULT_BOLD);
++            titlePaint.setTextSize(dp(20));
++            subPaint.setTextAlign(Paint.Align.CENTER);
++            subPaint.setTextSize(dp(14));
++        }
++
++        void refresh() {
++            release(modelDrawable);
++            release(patternDrawable);
++            modelDrawable = pickedModel != null && pickedModel.document != null
++                    ? AnimatedEmojiDrawable.make(currentAccount, AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, pickedModel.document) : null;
++            patternDrawable = pickedPattern != null && pickedPattern.document != null
++                    ? AnimatedEmojiDrawable.make(currentAccount, AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, pickedPattern.document) : null;
++            if (patternDrawable != null) {
++                final int pc = pickedBackdrop != null ? 0xFF000000 | pickedBackdrop.pattern_color : 0xFFFFFFFF;
++                patternDrawable.setColorFilter(new PorterDuffColorFilter(pc, PorterDuff.Mode.SRC_IN));
++            }
++            if (attached) {
++                hold(modelDrawable);
++                hold(patternDrawable);
++            }
++            invalidate();
++        }
++
++        private void hold(AnimatedEmojiDrawable d) {
++            if (d != null) {
++                d.addView(this);
++            }
++        }
++
++        private void release(AnimatedEmojiDrawable d) {
++            if (d != null) {
++                d.removeView(this);
++            }
++        }
++
++        @Override
++        protected void onAttachedToWindow() {
++            super.onAttachedToWindow();
++            attached = true;
++            hold(modelDrawable);
++            hold(patternDrawable);
++        }
++
++        @Override
++        protected void onDetachedFromWindow() {
++            super.onDetachedFromWindow();
++            attached = false;
++            release(modelDrawable);
++            release(patternDrawable);
++        }
++
++        @Override
++        protected void onDraw(Canvas canvas) {
++            final int w = getWidth(), h = getHeight();
++            final float cx = w / 2f, cy = h * 0.40f;
++            rect.set(0, 0, w, h);
++            if (pickedBackdrop != null) {
++                bgPaint.setShader(new RadialGradient(cx, cy, Math.max(w, h) * 0.8f,
++                        0xFF000000 | pickedBackdrop.center_color, 0xFF000000 | pickedBackdrop.edge_color, Shader.TileMode.CLAMP));
++            } else {
++                bgPaint.setShader(new RadialGradient(cx, cy, Math.max(w, h) * 0.8f, 0xFF3A3F4B, 0xFF23272F, Shader.TileMode.CLAMP));
++            }
++            canvas.drawRoundRect(rect, dp(16), dp(16), bgPaint);
++            if (patternDrawable != null) {
++                canvas.save();
++                canvas.translate(cx, cy);
++                StarGiftPatterns.drawPattern(canvas, patternDrawable, w, h, 1f, 0.85f);
++                canvas.restore();
++            }
++            if (modelDrawable != null) {
++                final int half = dp(52);
++                modelDrawable.setBounds((int) cx - half, (int) cy - half, (int) cx + half, (int) cy + half);
++                modelDrawable.draw(canvas);
++            }
++            final int textColor = pickedBackdrop != null ? 0xFF000000 | pickedBackdrop.text_color : 0xFFFFFFFF;
++            titlePaint.setColor(textColor);
++            subPaint.setColor((textColor & 0x00FFFFFF) | 0xCC000000);
++            final String num = giftNumber == null ? "" : giftNumber.getText().toString().trim();
++            final String title = pickedGift == null ? "Подарок не выбран" : pickedGift.title + " #" + (num.isEmpty() ? "авто" : num);
++            final String sub = pickedModel != null ? pickedModel.name : "Выбери подарок, модель, фон и узор";
++            canvas.drawText(title, cx, h - dp(44), titlePaint);
++            canvas.drawText(sub, cx, h - dp(22), subPaint);
++        }
+     }
+ 
+     private void setGiftOwner(long dialogId) {
+@@ -654,9 +934,14 @@ public class FleshgramSettingsActivity extends BaseFragment {
+             toast("Сначала выбери, кому подарить");
+             return;
+         }
++        if (pickedGift == null || pickedModel == null || pickedBackdrop == null || pickedPattern == null) {
++            toast("Выбери подарок, модель, фон и узор");
++            return;
++        }
+         final long ownerId = giftOwnerId;
+         send.setEnabled(false);
+-        FleshgramBadges.createGift(ownerId, giftPicked[0], giftPicked[1], giftPicked[2], numberField.getText().toString().trim(), (status, body) -> {
++        // в поле модели кладём «Подарок|Модель», чтобы у получателя показалось настоящее название и картинка
++        FleshgramBadges.createGift(ownerId, pickedGift.title + "|" + pickedModel.name, pickedBackdrop.name, pickedPattern.name, numberField.getText().toString().trim(), (status, body) -> {
+             if (!alive()) {
+                 return;
+             }
+@@ -710,101 +995,6 @@ public class FleshgramSettingsActivity extends BaseFragment {
+         return fallback;
+     }
+ 
+-    private View giftTile(final int k, final String opt) {
+-        TextView t = new TextView(context);
+-        t.setTag(opt);
+-        t.setGravity(Gravity.CENTER);
+-        t.setTextSize(k == 1 ? 13 : 12);
+-        t.setText(k == 0 ? FleshgramBadges.iconFor(opt) + "\n" + opt : k == 2 ? patternMark(opt) + "\n" + opt : opt);
+-        t.setOnClickListener(v -> {
+-            giftPicked[k] = opt;
+-            updateGiftTiles();
+-            updateGiftPreview();
+-        });
+-        return t;
+-    }
+-
+-    private void updateGiftTiles() {
+-        int accent = Theme.getColor(Theme.key_featuredStickers_addButton);
+-        for (int k = 0; k < giftTiles.size(); k++) {
+-            for (View v : giftTiles.get(k)) {
+-                String opt = (String) v.getTag();
+-                boolean sel = opt.equals(giftPicked[k]);
+-                GradientDrawable g = new GradientDrawable();
+-                g.setCornerRadius(dp(12));
+-                g.setStroke(dp(sel ? 3 : 1), sel ? accent : 0x22000000);
+-                TextView t = (TextView) v;
+-                if (k == 1) {
+-                    g.setColor(backdropColor(opt));
+-                    t.setTextColor(Color.WHITE);
+-                } else {
+-                    g.setColor(Theme.getColor(Theme.key_windowBackgroundWhite));
+-                    t.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+-                }
+-                t.setBackground(g);
+-            }
+-        }
+-    }
+-
+-    private void updateGiftPreview() {
+-        if (giftPreviewBox == null || giftPicked[0] == null) {
+-            return;
+-        }
+-        giftPreviewBox.removeAllViews();
+-        String n = giftNumber == null ? "" : giftNumber.getText().toString().trim();
+-        giftPreviewBox.addView(giftCard(giftPicked[0], giftPicked[1], giftPicked[2], n.isEmpty() ? "#авто" : "#" + n), new LinearLayout.LayoutParams(-1, -2));
+-    }
+-
+-    /** Превью: карточка с градиентом фона, эмодзи модели, узором и номером. */
+-    private LinearLayout giftCard(String model, String backdrop, String pattern, String num) {
+-        LinearLayout c = new LinearLayout(context);
+-        c.setOrientation(LinearLayout.VERTICAL);
+-        c.setGravity(Gravity.CENTER_HORIZONTAL);
+-        c.setPadding(dp(16), dp(12), dp(16), dp(12));
+-        final int[] mapped = FleshgramBadges.mappedBackdrop(backdropColor(backdrop));
+-        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{mapped[0], mapped[1]});
+-        bg.setCornerRadius(dp(16));
+-        c.setBackground(bg);
+-        String m = patternMark(pattern);
+-        c.addView(rawText(m + "   " + m + "   " + m + "   " + m, 18, 0x66FFFFFF, false));
+-        c.addView(rawText(FleshgramBadges.iconFor(model), 64, Color.WHITE, false));
+-        c.addView(rawText(model + " " + num, 20, Color.WHITE, true));
+-        c.addView(rawText(backdrop + " · " + pattern, 13, 0xCCFFFFFF, false));
+-        c.addView(rawText(m + "   " + m + "   " + m, 18, 0x66FFFFFF, false));
+-        return c;
+-    }
+-
+-    private TextView rawText(String s, int sp, int color, boolean bold) {
+-        TextView t = new TextView(context);
+-        t.setText(s);
+-        t.setTextSize(sp);
+-        t.setTextColor(color);
+-        t.setGravity(Gravity.CENTER);
+-        if (bold) {
+-            t.setTypeface(Typeface.DEFAULT_BOLD);
+-        }
+-        return t;
+-    }
+-
+-    private int backdropColor(String backdrop) {
+-        try {
+-            return Color.parseColor(giftBackdrops.optString(backdrop, "#8A5CF6"));
+-        } catch (Exception e) {
+-            return 0xFF8A5CF6;
+-        }
+-    }
+-
+-    private String patternMark(String pattern) {
+-        switch (pattern) {
+-            case "Звёзды": return "✦";
+-            case "Волны": return "〜";
+-            case "Соты": return "⬡";
+-            case "Сердца": return "♥";
+-            case "Круги": return "◯";
+-            default: return "✧";
+-        }
+-    }
+-
+     private TextView label(String s) {
+         TextView t = text(s, 14, true, Theme.key_windowBackgroundWhiteGrayText);
+         t.setGravity(Gravity.START);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.java b/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.java
+index 9eee9d3..d4be91e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stars/ProfileGiftsView.java
+@@ -438,6 +438,9 @@ public class ProfileGiftsView extends View implements NotificationCenter.Notific
+                 if (gifts.size() >= maxCount) {
+                     break;
+                 }
++                if (!FleshgramBadges.giftReady(fg)) {
++                    continue; // модели подарка ещё грузятся: после загрузки придёт starGiftsLoaded и список обновится
++                }
+                 final TL_stars.TL_starGiftUnique unique = FleshgramBadges.toStarGift(fg);
+                 final Gift gift = new Gift(unique);
+                 gift.fleshgram = unique;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarGiftSheet.java b/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarGiftSheet.java
+index 566942f..55c88e9 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarGiftSheet.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Stars/StarGiftSheet.java
+@@ -4918,7 +4918,13 @@ public class StarGiftSheet extends BottomSheetWithRecyclerListView implements No
+                         getBulletinFactory().createSimpleBulletin(R.raw.copy, getString(R.string.WalletAddressCopied)).show(false);
+                     });
+                 } else if (owner_id == 0 && gift.owner_name != null) {
+-                    tableView.addRow(getString(R.string.Gift2Owner), gift.owner_name);
++                    final long fleshgramOwner = org.telegram.messenger.FleshgramBadges.ownerOf(gift);
++                    if (fleshgramOwner > 0 && MessagesController.getInstance(currentAccount).getUser(fleshgramOwner) != null) {
++                        // подарок Fleshgram: владелец с аватаркой, как у настоящих подарков
++                        tableView.addRowUserWithEmojiStatus(getString(R.string.Gift2Owner), currentAccount, fleshgramOwner, () -> openProfile(fleshgramOwner));
++                    } else {
++                        tableView.addRow(getString(R.string.Gift2Owner), gift.owner_name);
++                    }
+                 } else if (owner_id != 0) {
+                     TableRow row = tableView.addRowUserWithEmojiStatus(getString(R.string.Gift2Owner), currentAccount, owner_id, () -> openProfile(owner_id));
+                     ownerTextView = ((TableView.TableRowContent) row.getChildAt(1)).getChildAt(0);
