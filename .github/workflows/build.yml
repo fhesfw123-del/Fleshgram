@@ -79,8 +79,7 @@ jobs:
       - name: Применить патч Fleshgram
         run: |
           cd tg
-          git apply --whitespace=nowarn ../fleshgram-android.patch
-          git apply --whitespace=nowarn ../fleshgram-native-gifts.patch
+          git apply --whitespace=nowarn ../fleshgram-all.patch
           U="${RELAY_URL%/}/api/"
           F=TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
           sed -i "s#https://YOUR-SERVICE.onrender.com/api/#$U#" $F
