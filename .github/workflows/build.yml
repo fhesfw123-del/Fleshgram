@@ -79,7 +79,22 @@ jobs:
       - name: Применить патч Fleshgram
         run: |
           cd tg
-          git apply --whitespace=nowarn ../fleshgram-all.patch
+          NEW=../fleshgram-all.patch
+          BASE=../fleshgram-al1l.patch
+          # 1) пробуем патч как есть (полный патч)
+          # 2) если не лезет - это дополнение к старому: сначала базовый, потом новый
+          if git apply --check --whitespace=nowarn "$NEW" 2>/dev/null; then
+            echo "Патч применяется сам по себе"
+            git apply --whitespace=nowarn "$NEW"
+          elif [ -f "$BASE" ]; then
+            echo "Патч - дополнение: ставим базовый fleshgram-al1l.patch, затем новый"
+            git apply --whitespace=nowarn "$BASE"
+            git apply --whitespace=nowarn "$NEW"
+          else
+            echo "::error::fleshgram-all.patch не применяется, а базового fleshgram-al1l.patch нет"
+            git apply --check --whitespace=nowarn "$NEW"
+            exit 1
+          fi
           U="${RELAY_URL%/}/api/"
           F=TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
           sed -i "s#https://YOUR-SERVICE.onrender.com/api/#$U#" $F
