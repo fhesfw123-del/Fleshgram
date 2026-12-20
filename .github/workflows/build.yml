@@ -95,8 +95,6 @@ jobs:
             git apply --check --whitespace=nowarn "$NEW"
             exit 1
           fi
-          # дополнение: 5 подарков у аватарки, закрепление, передача, пузыри, автоматический вход
-          git apply --whitespace=nowarn ../fleshgram-extra.patch
           U="${RELAY_URL%/}/api/"
           F=TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
           sed -i "s#https://YOUR-SERVICE.onrender.com/api/#$U#" $F
