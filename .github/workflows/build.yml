@@ -95,11 +95,6 @@ jobs:
             git apply --check --whitespace=nowarn "$NEW"
             exit 1
           fi
-          # дополнительные патчи из корня репозитория
-          for P in price-in-card shop-error; do
-            git apply --whitespace=nowarn "../$P.patch"
-            echo "Применён $P.patch"
-          done
           U="${RELAY_URL%/}/api/"
           F=TMessagesProj/src/main/java/org/telegram/messenger/FleshgramBadges.java
           sed -i "s#https://YOUR-SERVICE.onrender.com/api/#$U#" $F
